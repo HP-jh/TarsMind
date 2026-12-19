@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TarsMind · 智能体写作与交互编排</title>
+<meta name="description" content="TarsMind — 跨客户端跨环境的智能体写作与交互编排软件">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%235b9dff%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27%3ET%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#0f1115">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">T</span><span>TarsMind</span><span class="ver" id="verBadge"></span></div>
+  <div class="top-meta">
+    <span class="chip" id="modeBadge">连接中…</span>
+    <span class="chip chip-dim" id="gatewayChip">网关探测中</span>
+    <label class="id-switch" title="切换多用户预览角色">身份
+      <select id="roleSelect" aria-label="切换身份角色">
+        <option value="">本地管理员</option>
+        <option value="admin">admin</option>
+        <option value="team_lead">team_lead</option>
+        <option value="user">user</option>
+        <option value="agent">agent</option>
+        <option value="verifier">verifier</option>
+        <option value="guest">guest</option>
+      </select>
+    </label>
+    <span class="chip chip-id" id="identityChip">未登录</span>
+  </div>
+</header>
+<div class="layout">
+  <aside class="side" id="side">
+    <div class="side-block">
+      <label class="side-label" for="projSelect">项目</label>
+      <select id="projSelect" class="inp"></select>
+      <div class="row">
+        <button class="btn" id="btnNewProj">故事模板</button>
+        <button class="btn" id="btnNewBlank">空白</button>
+      </div>
+      <div class="row">
+        <button class="btn" id="btnExport">导出 .tmind</button>
+        <label class="btn">导入<input type="file" id="fileImport" accept=".tmind,.json,.mindmap.json" hidden></label>
+      </div>
+    </div>
+    <nav class="side-nav" aria-label="功能视图">
+      <button class="nav-item active" data-view="doc">文档编辑</button>
+      <button class="nav-item" data-view="map">3D 导图</button>
+      <button class="nav-item" data-view="timeline">时间轴</button>
+      <button class="nav-item" data-view="chat">群聊</button>
+      <button class="nav-item" data-view="system">系统画布</button>
+      <button class="nav-item" data-view="people">智能体 / 连接器 / 职业</button>
+    </nav>
+    <div class="side-foot" id="sideFoot">本地模式 · 数据仅保存在本机</div>
+  </aside>
+  <main class="main" id="main">
+    <section class="view active" id="view-doc">
+      <div class="card">
+        <div class="card-head">
+          <h2>文档</h2>
+          <div class="seg" id="docModes">
+            <button data-mode="preview" class="active">预览</button>
+            <button data-mode="split">分栏</button>
+            <button data-mode="source">源码</button>
+          </div>
+        </div>
+        <div class="richtool" id="richTool">
+          <button data-cmd="formatBlock:h1" title="标题1">H1</button>
+          <button data-cmd="formatBlock:h2" title="标题2">H2</button>
+          <button data-cmd="bold" title="加粗"><b>B</b></button>
+          <button data-cmd="italic" title="斜体"><i>I</i></button>
+          <button data-cmd="insertUnorderedList" title="无序列表">•</button>
+          <button data-cmd="insertOrderedList" title="有序列表">1.</button>
+          <button data-cmd="formatBlock:blockquote" title="引用">引用</button>
+          <button data-cmd="formatBlock:pre" title="代码块">代码</button>
+          <button data-act="table" title="表格">表格</button>
+          <button data-act="wiki" title="插入 [[wiki-link]]">[[ ]]</button>
+        </div>
+        <div class="doc-wrap mode-preview" id="docWrap">
+          <textarea id="docSource" class="doc-source" spellcheck="false" aria-label="Markdown 源码"></textarea>
+          <div id="docPreview" class="doc-preview markdown" contenteditable="true" spellcheck="false" aria-label="富文本预览"></div>
+        </div>
+        <div class="doc-actions">
+          <button class="btn" id="btnDocSave">保存</button>
+          <span class="muted" id="docState">已加载</span>
+          <button class="btn" id="btnDocxExport">导出 Word</button>
+          <label class="btn">导入 Word<input type="file" id="fileDocx" accept=".docx" hidden></label>
+          <label class="btn">插入附件<input type="file" id="fileAttach" hidden></label>
+        </div>
+      </div>
+      <div class="doc-side">
+        <div class="card"><div class="card-head"><h3>大纲</h3></div><div id="docOutline" class="list"></div></div>
+        <div class="card"><div class="card-head"><h3>双链与反向链接</h3></div><div id="docLinks" class="list"></div></div>
+        <div class="card"><div class="card-head"><h3>标签 / 搜索 / 修订</h3></div>
+          <input class="inp" id="docSearch" placeholder="搜索文档…">
+          <div id="docTags" class="tags"></div>
+          <div id="docSearchResults" class="list"></div>
+          <div id="docRevisions" class="list"></div>
+        </div>
+      </div>
+    </section>
+    <section class="view" id="view-map">
+      <div class="card">
+        <div class="card-head">
+          <h2>3D 分层导图（9 层 · 无 WebGL 事件驱动）</h2>
+          <div class="row" id="mapCtl">
+            <input type="range" id="mapRotate" min="-60" max="60" value="-18" title="旋转 X 轴">
+            <input type="range" id="mapRotY" min="-80" max="80" value="20" title="旋转 Y 轴">
+            <button class="btn btn-sm" id="btnMapZoomIn">放大</button>
+            <button class="btn btn-sm" id="btnMapZoomOut">缩小</button>
+            <button class="btn btn-sm" id="btnMapReset">双击回正</button>
+            <button class="btn btn-sm" id="btnMapSave">保存导图</button>
+            <button class="btn btn-sm" id="btnMapValidate">校验</button>
+          </div>
+        </div>
+        <div class="map-wrap">
+          <div class="map-stage" id="mapStage"><div class="map-world" id="mapWorld"></div></div>
+          <aside class="inspector" id="nodeInspector"><div class="muted">点击节点查看检查器</div></aside>
+        </div>
+        <div class="map-legend" id="mapLayers"></div>
+      </div>
+    </section>
+    <section class="view" id="view-timeline">
+      <div class="card">
+        <div class="card-head"><h2>可拖动时间轴</h2>
+          <div class="row">
+            <button class="btn btn-sm" id="btnAddHeartbeat">＋ 心跳事件</button>
+            <button class="btn btn-sm" id="btnTl3d">3D 展示</button>
+          </div>
+        </div>
+        <p class="muted">拖动左侧手柄调整顺序；勾选里程碑、修改时间点后自动保存并实时广播。</p>
+        <div id="tlList" class="tl-list"></div>
+        <div id="tl3d" class="tl3d hidden"></div>
+      </div>
+    </section>
+    <section class="view" id="view-chat">
+      <div class="chat-shell">
+        <div class="chat-groups card">
+          <div class="card-head"><h3>会话</h3><button class="btn btn-sm" id="btnNewGroup">＋ 建群</button></div>
+          <div id="chatGroupList" class="list"></div>
+        </div>
+        <div class="chat-main card">
+          <div class="chat-title"><div><b id="chatTitle">选择一个群</b><div class="muted small" id="chatMembers"></div></div>
+            <button class="btn btn-sm" id="btnBindNode">绑定选中节点</button></div>
+          <div id="chatMsgs" class="chat-msgs"></div>
+          <form id="chatForm" class="chat-input">
+            <input id="chatText" class="inp" placeholder="发消息，或输入 /node n1 status=done 、/update n1 内容、/run n1、/choice n9 A" autocomplete="off">
+            <button class="btn btn-primary" type="submit">发送</button>
+          </form>
+          <div class="muted small">支持命令：<code>/node &lt;id&gt; status=&lt;状态&gt;</code> <code>/update &lt;id&gt; 内容</code> <code>/run &lt;id&gt;</code> <code>/choice &lt;id&gt; 选项</code></div>
+        </div>
+      </div>
+    </section>
+    <section class="view" id="view-system">
+      <div class="card">
+        <div class="card-head"><h2>系统 → 功能 → 端点</h2><span class="muted small" id="sysModeNote">独立的系统目录；可在画布中添加 system 节点并绑定/调用</span></div>
+        <div id="sysGrid" class="grid"></div>
+      </div>
+    </section>
+    <section class="view" id="view-people">
+      <div class="card"><div class="card-head"><h2>职业模板</h2></div><div id="personaGrid" class="grid"></div></div>
+      <div class="card"><div class="card-head"><h2>智能体一键部署</h2></div><div id="agentTpl" class="grid"></div><h3>已部署</h3><div id="agentList" class="list"></div></div>
+      <div class="card"><div class="card-head"><h2>连接器（配置 ≠ 已连通，需探活）</h2></div>
+        <form id="connForm" class="conn-form">
+          <select id="connKind" class="inp"><option value="tsg">TarsSecureGuard 网关</option><option value="workbuddy">WorkBuddy (MCP/SSE/REST 可配置)</option><option value="lobehub">LobeHub / LobeChat (OpenAI 兼容)</option><option value="openai">通用 OpenAI 兼容</option><option value="mcp-stdio">MCP stdio（预留）</option><option value="mcp-http">MCP HTTP（预留）</option></select>
+          <input id="connName" class="inp" placeholder="名称"><input id="connUrl" class="inp" placeholder="https://… 或 http://127.0.0.1:18889">
+          <input id="connKey" class="inp" type="password" placeholder="API Key（仅显示掩码，不落盘明文）" autocomplete="off">
+          <button class="btn btn-primary" type="submit">保存配置</button>
+        </form>
+        <div id="connectorList" class="list"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<nav class="bottom-nav" aria-label="移动端导航">
+  <button data-view="doc" class="active"><span>📝</span>文档</button>
+  <button data-view="map"><span>🧊</span>导图</button>
+  <button data-view="chat"><span>💬</span>群聊</button>
+  <button data-view="system"><span>🧩</span>系统</button>
+  <button data-view="people"><span>🤖</span>更多</button>
+</nav>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>
