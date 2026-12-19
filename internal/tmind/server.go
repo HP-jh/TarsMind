@@ -21,6 +21,7 @@ var webFS embed.FS
 // Server 是 TarsMind 本地单二进制 HTTP 服务（REST + SSE + 内嵌前端）。
 type Server struct {
 	Store    *Store
+	Mesh     *MeshService
 	Token    string
 	Mode     string // standalone / gateway-embedded
 	Gateway  string // 已连接或探测中的网关地址
@@ -54,7 +55,13 @@ func NewServer(dataDir, token, gatewayURL string) (*Server, error) {
 	if gatewayURL == "" {
 		gatewayURL = "http://127.0.0.1:18889"
 	}
-	s := &Server{Store: st, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
+	meshSvc, err := NewMeshService(dataDir, func(ident Identity, action, target, detail string, ok bool) {
+		st.Audit(ident, action, target, detail, ok)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Store: st, Mesh: meshSvc, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
 	s.routes()
 	return s, nil
 }
@@ -98,6 +105,27 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/gateway/discover", s.hAuthed(s.handleGatewayDiscover))
 	m.HandleFunc("GET /api/mcp/tools", s.hAuthed(s.handleMCPTools))
 	m.HandleFunc("POST /api/mcp/call", s.hAuthed(s.handleMCPCall))
+
+	// 多设备组网（移植自 TarsSecureGuard v5.8.0，MIT）
+	m.HandleFunc("GET /api/mesh/status", s.hAuthed(s.handleMeshStatus))
+	m.HandleFunc("POST /api/mesh/schedule", s.hAuthed(s.handleMeshSchedule))
+	m.HandleFunc("GET /api/mesh/card", s.hAuthed(s.handleMeshCard))
+	m.HandleFunc("POST /api/mesh/join", s.hAuthed(s.handleMeshJoin))
+	m.HandleFunc("POST /api/mesh/task", s.hAuthed(s.handleMeshTask))
+	m.HandleFunc("GET /api/mesh/members", s.hAuthed(s.handleMeshMembers))
+	m.HandleFunc("GET /api/mesh/discover", s.hAuthed(s.handleMeshDiscover))
+	m.HandleFunc("POST /api/mesh/discover/scan", s.hAuthed(s.handleMeshDiscoverScan))
+	m.HandleFunc("POST /api/mesh/trust", s.hAuthed(s.handleMeshTrust))
+	m.HandleFunc("GET /api/mesh/profile", s.hAuthed(s.handleMeshProfile))
+	m.HandleFunc("POST /api/mesh/profile", s.hAuthed(s.handleMeshProfile))
+	m.HandleFunc("POST /api/mesh/access-key", s.hAuthed(s.handleMeshAccessKey))
+	m.HandleFunc("POST /api/mesh/notify/send", s.hAuthed(s.handleMeshNotifySend))
+	m.HandleFunc("GET /api/mesh/inbox", s.hAuthed(s.handleMeshInbox))
+	m.HandleFunc("POST /api/mesh/inbox/read", s.hAuthed(s.handleMeshInboxRead))
+	m.HandleFunc("GET /api/mesh/tasks", s.hAuthed(s.handleMeshTasks))
+	m.HandleFunc("POST /api/mesh/tasks/dispatch", s.hAuthed(s.handleMeshTaskDispatch))
+	m.HandleFunc("POST /api/mesh/tasks/receipt", s.hAuthed(s.handleMeshTaskReceipt))
+	m.HandleFunc("POST /api/mesh/tasks/verdict", s.hAuthed(s.handleMeshTaskVerdict))
 
 	m.HandleFunc("GET /api/projects", s.hAuthed(s.handleProjects))
 	m.HandleFunc("POST /api/projects", s.hAuthed(s.handleProjects))

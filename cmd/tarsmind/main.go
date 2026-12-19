@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -24,7 +25,7 @@ func usage() {
 	fmt.Print(`TarsMind ` + tmind.Version + ` — ` + tmind.Positioning + `
 
 用法:
-  tarsmind serve   [--addr 127.0.0.1:18890] [--data DIR] [--gateway URL] [--no-browser] [--print-token-hint]
+  tarsmind serve   [--addr 127.0.0.1:18892] [--data DIR] [--gateway URL] [--mesh-port N] [--no-browser] [--print-token-hint]
   tarsmind validate <file.tmind>
   tarsmind info      <file.tmind>
   tarsmind export   <file.tmind> --out DIR [--mindmap-only]
@@ -201,9 +202,10 @@ func mustJSON(v interface{}) string {
 
 func cmdServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fs.String("addr", "127.0.0.1:18890", "监听地址")
+	addr := fs.String("addr", "127.0.0.1:18892", "监听地址（默认 18892，避开 TSG 网关的 18889/18890）")
 	data := fs.String("data", "", "数据目录（默认用户目录下 .tarsmind）")
-	gw := fs.String("gateway", "", "TarsSecureGuard 网关地址（默认 http://127.0.0.1:18889）")
+	gw := fs.String("gateway", "", "TarsSecureGuard 网关地址（默认 http://127.0.0.1:18889，仅用于只读探测/密钥交互）")
+	meshPort := fs.Int("mesh-port", 0, "mesh 局域网发现 UDP 端口（0=沿用配置默认 18891；-1=关闭自动发现）")
 	noBrowser := fs.Bool("no-browser", false, "不自动打开浏览器")
 	token := fs.String("token", "", "访问令牌（默认读取/生成 data/access-key.txt）")
 	if err := fs.Parse(args); err != nil {
@@ -218,9 +220,23 @@ func cmdServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "启动失败:", err)
 		return 1
 	}
+	if *meshPort != 0 {
+		_ = srv.Mesh.SetDiscoveryPort(*meshPort)
+	}
+	if *addr != "" {
+		srv.Mesh.SetIdentity("", "", "http://"+*addr, "", "", -1)
+	}
 	url := "http://" + *addr + "/"
+	ctx, cancel := context.WithCancel(context.Background())
+	go srv.Mesh.Start(ctx)
+	meshRunning, meshAddr := srv.Mesh.WaitDiscovery(800 * time.Millisecond)
 	fmt.Printf("%s %s 已启动：%s\n数据目录：%s\n访问令牌：%s（完整令牌见 %s，前端经本机引导接口自动登录）\n",
 		tmind.AppName, tmind.Version, url, *data, tmind.MaskKey(srv.Token), filepath.Join(*data, "access-key.txt"))
+	if meshRunning {
+		fmt.Printf("Mesh 自动发现：监听 UDP %s（协议 TSG-DISCOVER/1 兼容）\n", meshAddr)
+	} else {
+		fmt.Printf("Mesh 自动发现：未启动（status 见 /api/mesh/status）\n")
+	}
 	if !*noBrowser && os.Getenv("TARS_MIND_NO_BROWSER") != "1" {
 		go openBrowser(url)
 	}
@@ -229,6 +245,8 @@ func cmdServe(args []string) int {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 		<-ch
+		cancel()
+		srv.Mesh.Stop()
 		_ = httpSrv.Close()
 	}()
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

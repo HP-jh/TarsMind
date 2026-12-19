@@ -20,7 +20,16 @@
 
 - 访问令牌：32 字节随机（`tm_` + base64url），文件权限 0600；日志只打印掩码（`MaskKey`）。
 - 连接器 API Key：内存中仅用于当次配置，持久层只存 `keyMasked`（首 4 + 6 个 * + 末 4），任何接口响应、列表、日志均不回显明文；测试覆盖响应字节不含明文。
-- 嵌入模式：只接受网关注入的 `X-TarsMind-Role` 头；独立模式忽略该头，仅本地管理员可用 `X-TarsMind-View-Role` 降权预览。
+- 历史兼容模式：`TARS_MIND_EMBED=1` 时会信任 `X-TarsMind-Role` 头，新部署禁止开启；默认独立模式忽略该头，仅本地管理员可用 `X-TarsMind-View-Role` 降权预览。
+
+## Mesh 组网安全（从 TSG v5.8.0 MIT 移植）
+
+- 身份私钥：Ed25519 与 ML-DSA-65 种子分别存 `<data>/mesh/mesh-key.bin`、`mesh-key-pq.bin`（keyfile v2 容器，0600）；文件损坏时拒绝覆盖而非重建新身份。
+- 能力卡：`VerifyWithPolicy(requirePQ)`；`requirePQ=true` 时强制验证 ML-DSA 附加证明。
+- 信任：`POST /api/mesh/trust` 先校验团队访问密钥（配置只存 SHA-256 与末 6 位提示，明文仅生成/轮换时返回一次），再验卡签名、有效期、数量上限（128），并写审计；老板设备首次 `owner` 会把公钥指纹钉到 `ownerFingerprint`。
+- 通知与派工：UDP `TSG-TEAM/1`、`TSG-TASK/1` 均使用发送方自己的 mesh 私钥签名；接收端只认 Hub 内已信任设备，校验时间窗口（±10 分钟）、老板钉扎、目标指纹与账本对应关系，重复包幂等。
+- 审计：记录 `mesh.*` 事件（join/trust/task/notify/inbox 等），不把通知正文写入审计。
+- 同机多实例：默认节点 ID 带随机后缀，避免同 NodeID/AgentID 的能力卡互相覆盖；同机运行 TSG 与 TarsMind 时需用 `--mesh-port` 避开 UDP 18891。
 
 ## 传输与浏览器安全
 

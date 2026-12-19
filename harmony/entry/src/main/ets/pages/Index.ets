@@ -9,7 +9,7 @@ interface GatewayHealth { version?: string; ok?: boolean }
 @Entry
 @Component
 struct Index {
-  @State gateway: string = 'http://127.0.0.1:18890';
+  @State gateway: string = 'http://127.0.0.1:18892';
   @State status: string = '连接中…';
   @State tab: string = 'app';
   controller: webview.WebviewController = new webview.WebviewController();
@@ -23,7 +23,7 @@ struct Index {
   async loadGateway(): Promise<void> {
     try {
       const p = await preferences.getPreferences(this.ctx, 'tarsmind');
-      const saved = await p.get('gateway', 'http://127.0.0.1:18890') as string;
+      const saved = await p.get('gateway', 'http://127.0.0.1:18892') as string;
       this.gateway = saved;
     } catch (e) { /* 首次启动用默认本地地址 */ }
   }
@@ -85,7 +85,7 @@ struct Index {
       } else {
         Column({ space: 12 }) {
           Text('网关 / 服务地址').fontSize(12).fontColor('#8b94a5')
-          TextInput({ text: this.gateway, placeholder: 'http://192.168.x.x:18890' }).onChange((v: string) => { this.gateway = v })
+          TextInput({ text: this.gateway, placeholder: 'http://192.168.x.x:18892' }).onChange((v: string) => { this.gateway = v })
           Button('保存并探测').onClick(() => { this.saveGateway(this.gateway); this.probe(); })
           Button('选择本地 .tmind 文件').onClick(() => { this.pickFile(); })
           Button('刷新 Web 视图').onClick(() => { this.controller.refresh(); })

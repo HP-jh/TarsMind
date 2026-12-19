@@ -1,22 +1,24 @@
 # TarsMind
 
-**跨客户端跨环境的智能体写作与交互编排软件**（工作名 TarsMind，版本线独立，从 `0.1.0` 起步）。
+**独立部署的跨客户端智能体写作与交互编排软件**（工作名 TarsMind，版本线独立，从 `0.1.0` 起步）。
 
-TarsMind 把 TarsSecureGuard v5.7 的 3D 分层思维导图产品化为独立软件：Obsidian 风格文档 + 9 层 3D 导图 + 可拖动时间轴 + 微信小群式协作 + 职业/系统目录 + 智能体与连接器编排，零第三方 Go 依赖、无 CGO、无 WebGL 重依赖。
+TarsMind 把 TarsSecureGuard v5.7 的 3D 分层思维导图产品化为独立软件：Obsidian 风格文档 + 9 层 3D 导图 + 可拖动时间轴 + 微信小群式协作 + 职业/系统目录 + 智能体与连接器编排 + 多设备组网（Mesh），零第三方 Go 依赖、无 CGO、无 WebGL 重依赖。它是独立项目，不与 TSG 网关同进程嵌入；与网关的交互走用户提供的密钥和 HTTP API。
 
 ## 快速开始
 
 ```bash
-go build -o tarsmind ./cmd/tarsmind
-./tarsmind serve --addr 127.0.0.1:18890 --data ~/.tarsmind        # 本地服务 + 浏览器
+go build -o tarsmind ./cmd/tarsmind          # 需要 Go 1.27+（mesh 的 ML-DSA 双签用标准库 crypto/mldsa）
+./tarsmind serve --addr 127.0.0.1:18892 --data ~/.tarsmind        # 本地服务 + 浏览器
 ./tarsmind serve --no-browser                                     # 只起服务
+./tarsmind serve --mesh-port 18893                                # 同机有 TSG 占用 UDP 18891 时改用别的发现端口
+./tarsmind serve --mesh-port -1                                   # 关闭自动发现（HTTP 管理接口仍可用）
 ./tarsmind validate demo.tmind
 ./tarsmind info demo.tmind
 ./tarsmind export demo.tmind --out ./out
 ./tarsmind import old.mindmap.json --out new.tmind                # 兼容网关旧导图
 ```
 
-首次启动自动生成高强度随机访问令牌并写入 `<data>/access-key.txt`（0600）；前端通过仅回环可访问的 `/api/client/bootstrap` 自动登录，日志只打印掩码令牌。
+默认 HTTP 端口改为 `127.0.0.1:18892`，避开 TSG 网关的 `18889` 管理端口 / `18890` 本地模型端口。首次启动自动生成高强度随机访问令牌并写入 `<data>/access-key.txt`（0600）；前端通过仅回环可访问的 `/api/client/bootstrap` 自动登录，日志只打印掩码令牌。
 
 ## 功能
 
@@ -28,6 +30,7 @@ go build -o tarsmind ./cmd/tarsmind
 - 系统 → 功能 → 端点：内置系统目录（career/persona、editor、mindmap、timeline、groups、agent-bus、connectors、gateway、mesh、security），可添加 `system` 节点、调用并审计。
 - 智能体：6 个一键部署模板（规划/写作/研究/代码/审计/运维），生成系统提示词、技能、工具白名单、沙箱策略与连接器。
 - 连接器：TarsSecureGuard 网关、WorkBuddy（MCP/SSE/REST 可配置形态）、LobeHub/LobeChat（OpenAI 兼容）、通用 OpenAI 兼容、MCP stdio/HTTP 预留；密钥只存掩码、不回显、不落盘明文；`configured` 与 `reachable` 严格区分，必须真实探活。
+- **多设备组网（Mesh）**：从 TSG v5.8.0（MIT）移植，UDP 18891 自动发现（`TSG-DISCOVER/1` 兼容）、Ed25519 + ML-DSA-65 双签能力卡、团队访问密钥信任、老板指纹钉扎、局域网团队通知与收件箱、派工单派发/回执/验收闭环、本地 DRF 调度（可选 Rust `tsg-meshd` sidecar）。详见 `docs/MESH.md`。
 - 角色与审计：`global_admin/admin/team_lead/user/agent/verifier/guest`，敏感操作校验角色并写审计。
 - 自适应 UI：桌面、平板、390px 手机；移动端底部导航/单栏、触控目标 ≥40px；PWA manifest + 离线壳。
 
@@ -35,20 +38,22 @@ go build -o tarsmind ./cmd/tarsmind
 
 | 层 | 共享内容 | 原生/平台相关 |
 | --- | --- | --- |
-| 协议与格式 | `.tmind`、`.mindmap.json`、`.docx` 最小读写、REST 契约 | — |
-| 业务核心 | 导图模型/校验/布局、文档转换、时间轴、群命令解析、角色矩阵、系统目录、职业模板、智能体模板、审计 | — |
-| 存储 | 项目工作区 JSON 落盘（乐观锁） | Android：Keystore + SAF/应用私有目录；HarmonyOS：Asset/KV + 应用沙箱 |
+| 协议与格式 | `.tmind`、`.mindmap.json`、`.docx` 最小读写、REST 契约、Mesh 线协议 | — |
+| 业务核心 | 导图模型/校验/布局、文档转换、时间轴、群命令解析、角色矩阵、系统目录、职业模板、智能体模板、审计、Mesh 身份/信任/通知/派工 | — |
+| 存储 | 项目工作区 JSON 落盘（乐观锁）；`<data>/mesh/` 密钥与账本 | Android：Keystore + SAF/应用私有目录；HarmonyOS：Asset/KV + 应用沙箱 |
 | 实时同步 | SSE 事件格式 | 安卓前台服务/通知；鸿蒙长时任务/通知 |
 | UI | Web 组件（可在 WebView/ArkWeb 复用） | 安卓 Compose 壳、鸿蒙 ArkUI 壳、扫码、分享、Widget/卡片、软总线 |
 
-详见 `docs/SHARED_MODULES.md`、`android/README.md`、`harmony/README.md`。
+详见 `docs/SHARED_MODULES.md`、`docs/MESH.md`、`android/README.md`、`harmony/README.md`。
 
 ## 目录
 
-`cmd/tarsmind` CLI 与本地服务 · `internal/tmind` 核心库/服务端/内嵌前端 · `android/` Kotlin Compose 原生工程源码 · `harmony/` ArkTS/ArkUI 原生工程源码 · `docs/` · `scripts/sync-to-gateway.sh`（向网关 `tarsmind_dist/` 同步的适配脚本）· `.github/workflows/` CI。
+`cmd/tarsmind` CLI 与本地服务 · `internal/tmind` 核心库/服务端/内嵌前端/Mesh 集成 · `internal/mesh`、`internal/pqsign`、`internal/keyfile`（从 TSG MIT 移植）· `android/` Kotlin Compose 原生工程源码 · `harmony/` ArkTS/ArkUI 原生工程源码 · `docs/` · `licenses/` 与 `THIRD_PARTY_NOTICES.md` · `.github/workflows/` CI。
 
 ## 当前边界（如实说明）
 
-- 本仓库 v0.1.0 为独立本地形态：可独立运行、自动登录、本地用户预览角色切换。
-- 与 TarsSecureGuard 的原生嵌入（网关 `/tarsmind/` + `/api/tarsmind/*` 适配）尚未合入网关仓库：网关侧 v5.8.0 正在由并发会话收尾，嵌入对接需在其落地后按 `docs/API.md` 的嵌入约定接线（`TARS_MIND_EMBED=1`、`X-TarsMind-Role/User/Display` 信任头、`/api/client/bootstrap` 同源注入）。
+- 本仓库 v0.2.0 为独立形态：可独立运行、自动登录、本地用户预览角色切换，并移植了 TSG v5.8.0 的 MIT Mesh 组网内核；不提供与 TSG 的同进程嵌入（`scripts/` 里旧的同步脚本已移除，后续如需要网关对接应走“用户提供密钥 + HTTP API”的跨进程方式）。
+- 之前的 `TARS_MIND_EMBED=1` / `X-TarsMind-Role` 信任头代码仍在，仅作为历史兼容开关保留，不应在新部署中开启；网关侧如要展示 TarsMind 应以独立服务/反向代理 + 密钥鉴权方式接入。
+- 派工单目前只做到可靠送达、状态闭环与审计，不自动执行智能体任务；自动执行需后续接入智能体桥。
 - 节点“运行”在本机未接入真实模型/外部智能体时如实标记为 `simulated`，不伪造输出；连接器 `configured` 不等于已连通。
+- 外部开源参考项目（MCP SDK、A2A SDK、Wails 等）尚未引入为运行时依赖；本版本只直接移植了 TSG 的 MIT 代码，许可证与修改记录见 `THIRD_PARTY_NOTICES.md`。

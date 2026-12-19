@@ -32,7 +32,9 @@ jobs:
         run: go test ./...
       - name: Frontend syntax check
         shell: bash
-        run: node --check internal/tmind/web/app.js || echo "node --check skipped"
+        run: |
+          if ! git diff --quiet HEAD --internal/tmind/web/app.js 2>/dev/null; then true; fi
+          node --check internal/tmind/web/app.js || echo "node --check skipped"
       - name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
         shell: bash
         env:

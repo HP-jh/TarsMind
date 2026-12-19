@@ -99,7 +99,7 @@ fun TarsMindApp(activity: MainActivity) {
                             settings.domStorageEnabled = true
                             webViewClient = WebViewClient()
                             addJavascriptInterface(TarsMindBridge(ctx, { txt -> lastShared = txt }, {}), "TarsMindNative")
-                            loadUrl("http://127.0.0.1:18890/")
+                            loadUrl("http://127.0.0.1:18892/")
                             activity.webView = this
                         }
                     }, update = { it.loadUrl("javascript:void(0)") })

@@ -1,6 +1,6 @@
 # TarsMind HTTP API（REST + SSE）
 
-认证：`X-TarsMind-Token: <token>` 或 `Authorization: Bearer`，或 Cookie `tmind_token`（前端 bootstrap 后写入）。独立模式本地管理员为 `global_admin`，可用 `X-TarsMind-View-Role` 预览低权限角色；嵌入模式（`TARS_MIND_EMBED=1`）信任网关注入的 `X-TarsMind-Role / X-TarsMind-User / X-TarsMind-Display`。
+认证：`X-TarsMind-Token: <token>` 或 `Authorization: Bearer`，或 Cookie `tmind_token`（前端 bootstrap 后写入）。独立模式本地管理员为 `global_admin`，可用 `X-TarsMind-View-Role` 预览低权限角色。历史兼容的 `TARS_MIND_EMBED=1` 会信任 `X-TarsMind-Role / X-TarsMind-User / X-TarsMind-Display`，新部署不要开启，TarsMind 与 TSG 网关之间应通过用户提供的密钥走跨进程 HTTP API。
 
 | 方法 | 路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
@@ -42,7 +42,30 @@
 - `/run <id> [说明]`：非 guest/verifier；写入运行记录与时间轴 run 事件。
 - `/choice <id> <选项>`：从节点 `options` 中选定，记录人工决策。
 
-## 网关嵌入约定（预留，待网关侧接入）
+## Mesh 多设备组网接口
 
-- 网关提供 `/tarsmind/` 静态入口（`tarsmind_dist/` + `//go:embed`）与 `/api/tarsmind/*` 反向代理；注入 `TARS_MIND_EMBED=1` 与身份头。
-- 嵌入模式下 TarsMind 以网关身份为准，`/api/client/bootstrap` 由网关同源引导接口交付。
+所有 `/api/mesh/*` 都需要 TarsMind 访问令牌。完整字段与示例见 `docs/MESH.md`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/mesh/status` | 发现器状态、本机身份摘要、成员数、sidecar 探测 |
+| GET | `/api/mesh/card` | 本机能力卡（Ed25519 + ML-DSA-65 双签） |
+| POST | `/api/mesh/join` | 登记对端能力卡 |
+| POST | `/api/mesh/task` | 任务信封准入（验签/防重放/等级校验） |
+| GET | `/api/mesh/members` | 已登记成员 |
+| GET | `/api/mesh/discover` | 附近设备（含未信任）+ 本机信息 |
+| POST | `/api/mesh/discover/scan` | 立即广播一次（发现器未启动返回 503） |
+| POST | `/api/mesh/trust` | `{card, accessKey}` 先验访问密钥，再验签信任 |
+| GET/POST | `/api/mesh/profile` | 昵称 / 角色（owner/admin/member）；owner 自动钉老板指纹 |
+| POST | `/api/mesh/access-key` | 首次生成或 `{rotate:true}` 轮换访问密钥（明文只返回一次） |
+| POST | `/api/mesh/notify/send` | 团队通知（老板/管理员） |
+| GET | `/api/mesh/inbox` · POST `/api/mesh/inbox/read` | 收件箱 / 标已读 |
+| GET | `/api/mesh/tasks` | 派工单与状态计数 |
+| POST | `/api/mesh/tasks/dispatch` · `/receipt` · `/verdict` | 派工 / 回执 / 验收 |
+| POST | `/api/mesh/schedule` | DRF 资源调度（可选 Rust `tsg-meshd` sidecar） |
+
+## 与 TSG 网关的跨进程约定
+
+- TarsMind 是独立服务，默认 `127.0.0.1:18892`；TSG 网关默认 `18889`（管理）/ `18890`（本地模型）。
+- 网关如需接入 TarsMind，应把它作为独立进程/反向代理目标访问，或让 TarsMind 在连接器里填入用户在网关侧创建的密钥后调用网关 API；不得共享进程内存、配置文件或直接信任身份头。
+- `/api/gateway/discover` 只做只读 `/health` 探测；密钥不写入日志、不在列表回显。
