@@ -31,6 +31,7 @@ go build -o tarsmind ./cmd/tarsmind          # 需要 Go 1.27+（mesh 的 ML-DSA
 - 智能体：6 个一键部署模板（规划/写作/研究/代码/审计/运维），生成系统提示词、技能、工具白名单、沙箱策略与连接器。
 - 连接器：TarsSecureGuard 网关、WorkBuddy（MCP/SSE/REST 可配置形态）、LobeHub/LobeChat（OpenAI 兼容）、通用 OpenAI 兼容、MCP stdio/HTTP 预留；密钥只存掩码、不回显、不落盘明文；`configured` 与 `reachable` 严格区分，必须真实探活。
 - **多设备组网（Mesh）**：从 TSG v5.8.0（MIT）移植，UDP 18891 自动发现（`TSG-DISCOVER/1` 兼容）、Ed25519 + ML-DSA-65 双签能力卡、团队访问密钥信任、老板指纹钉扎、局域网团队通知与收件箱、派工单派发/回执/验收闭环、本地 DRF 调度（可选 Rust `tsg-meshd` sidecar）。详见 `docs/MESH.md`。
+- **智能体交互平台（v0.3.0，真实执行）**：模型提供商接入（OpenAI 兼容带工具调用 / Anthropic 基础文本；API Key 以本机 AES-256-GCM 主密钥加密落盘、仅回显末 4 位）、MCP Host（Streamable HTTP 与 stdio，发现/调用外部 MCP 工具）、TarsMind 自身 MCP Server（`POST /mcp`）、带工具循环与多轮会话记忆的智能体对话、`agent_delegate` 智能体间委托（最多 2 层）、`prompt / agent / mcp` 链路编排、TSG 网关密钥绑定与探活。入口 `/agent.html`（首页顶栏「智能体工作台 →」），详见 `docs/AGENT_PLATFORM.md`。
 - 角色与审计：`global_admin/admin/team_lead/user/agent/verifier/guest`，敏感操作校验角色并写审计。
 - 自适应 UI：桌面、平板、390px 手机；移动端底部导航/单栏、触控目标 ≥40px；PWA manifest + 离线壳。
 
@@ -52,8 +53,9 @@ go build -o tarsmind ./cmd/tarsmind          # 需要 Go 1.27+（mesh 的 ML-DSA
 
 ## 当前边界（如实说明）
 
-- 本仓库 v0.2.0 为独立形态：可独立运行、自动登录、本地用户预览角色切换，并移植了 TSG v5.8.0 的 MIT Mesh 组网内核；不提供与 TSG 的同进程嵌入（`scripts/` 里旧的同步脚本已移除，后续如需要网关对接应走“用户提供密钥 + HTTP API”的跨进程方式）。
+- 本仓库 v0.3.0 为独立形态：可独立运行、自动登录、本地用户预览角色切换，移植了 TSG v5.8.0 的 MIT Mesh 组网内核，并新增真实模型/MCP/智能体/链路执行与网关密钥绑定；不提供与 TSG 的同进程嵌入（`scripts/` 里旧的同步脚本已移除，与网关对接走“用户提供密钥 + HTTP API”的跨进程方式）。
 - 之前的 `TARS_MIND_EMBED=1` / `X-TarsMind-Role` 信任头代码仍在，仅作为历史兼容开关保留，不应在新部署中开启；网关侧如要展示 TarsMind 应以独立服务/反向代理 + 密钥鉴权方式接入。
 - 派工单目前只做到可靠送达、状态闭环与审计，不自动执行智能体任务；自动执行需后续接入智能体桥。
 - 节点“运行”在本机未接入真实模型/外部智能体时如实标记为 `simulated`，不伪造输出；连接器 `configured` 不等于已连通。
-- 外部开源参考项目（MCP SDK、A2A SDK、Wails 等）尚未引入为运行时依赖；本版本只直接移植了 TSG 的 MIT 代码，许可证与修改记录见 `THIRD_PARTY_NOTICES.md`。
+- 外部开源参考项目（MCP SDK、A2A SDK、Wails 等）尚未引入为运行时依赖；本版本只直接移植了 TSG 的 MIT 代码，MCP/模型调用/智能体引擎均为标准库自实现，许可证与修改记录见 `THIRD_PARTY_NOTICES.md`。
+- 智能体交互平台边界（Anthropic 仅基础文本、stdio 无 env/cwd、链路线性、Mesh 派工单不自动执行）详见 `docs/AGENT_PLATFORM.md`。

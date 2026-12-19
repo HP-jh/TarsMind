@@ -69,3 +69,30 @@
 - TarsMind 是独立服务，默认 `127.0.0.1:18892`；TSG 网关默认 `18889`（管理）/ `18890`（本地模型）。
 - 网关如需接入 TarsMind，应把它作为独立进程/反向代理目标访问，或让 TarsMind 在连接器里填入用户在网关侧创建的密钥后调用网关 API；不得共享进程内存、配置文件或直接信任身份头。
 - `/api/gateway/discover` 只做只读 `/health` 探测；密钥不写入日志、不在列表回显。
+
+
+## 智能体交互平台 API（v0.3.0）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/platform/overview` | 模型/MCP/智能体/链路数量、版本、网关状态 |
+| GET/POST | `/api/models` | 列出 / 新建或更新模型提供商（`name,kind,baseUrl,model,apiKey`）；密钥仅回显 `keyMasked` |
+| DELETE | `/api/models/{id}` | 删除模型提供商 |
+| POST | `/api/models/{id}/probe` | 真实 `GET {baseUrl}/models` 探活（带解密后的密钥） |
+| POST | `/api/models/{id}/chat` | 直接调用模型 `{messages\|prompt, system, model}` |
+| GET/POST | `/api/mcp/servers` | 列出 / 新建或更新 MCP 服务器（`transport:http,url` 或 `transport:stdio,command,args`） |
+| DELETE | `/api/mcp/servers/{id}` | 删除 MCP 服务器 |
+| POST | `/api/mcp/servers/{id}/discover` | MCP 握手并刷新 `tools` |
+| POST | `/api/mcp/servers/{id}/invoke` | 直接调用某服务器工具 `{tool, arguments}` |
+| GET/POST | `/api/agents` | 列出 / 新建或更新智能体（`name,providerId,model,systemPrompt,allowedTools,canDelegate`） |
+| DELETE | `/api/agents/{id}` | 删除智能体 |
+| POST | `/api/agents/{id}/chat` | 对话 `{prompt, sessionId?}` → `{result:{reply,sessionId,steps,usage}}`，含工具循环与委托 |
+| GET | `/api/agents/{id}/messages?sessionId=` | 查看该智能体的会话消息 |
+| GET/POST | `/api/chains` | 列出链路与最近运行记录 / 新建或更新链路 `{name,steps:[{id,type,prompt\|agent\|mcp,...}]}` |
+| DELETE | `/api/chains/{id}` | 删除链路 |
+| POST | `/api/chains/{id}/run` | 执行链路 `{input}` → `{ok, run}` |
+| GET/POST | `/api/gateway/binding` | 查看 / 保存 TSG 网关地址与密钥（密文落盘，仅回显 `keyMasked`） |
+| POST | `/api/gateway/binding/probe` | 带 `Authorization: Bearer` 与 `X-TSG-Key` 探活 `gatewayUrl/health` |
+| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call` |
+
+详细语义、安全设计与边界见 `docs/AGENT_PLATFORM.md`。

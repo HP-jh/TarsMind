@@ -1,0 +1,902 @@
+package tmind
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// 平台层 HTTP API：模型提供商 / MCP Host / 智能体 / 链路 / 网关密钥绑定 / MCP Server 入口。
+
+func (s *Server) platformRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/platform/overview", s.hAuthed(s.handlePlatformOverview))
+	m.HandleFunc("GET /api/models", s.hAuthed(s.handleModels))
+	m.HandleFunc("POST /api/models", s.hAuthed(s.handleModelSave))
+	m.HandleFunc("DELETE /api/models/{id}", s.hAuthed(s.handleModelDelete))
+	m.HandleFunc("POST /api/models/{id}/probe", s.hAuthed(s.handleModelProbe))
+	m.HandleFunc("POST /api/models/{id}/chat", s.hAuthed(s.handleModelChat))
+	m.HandleFunc("GET /api/mcp/servers", s.hAuthed(s.handleMCPServers))
+	m.HandleFunc("POST /api/mcp/servers", s.hAuthed(s.handleMCPServerSave))
+	m.HandleFunc("DELETE /api/mcp/servers/{id}", s.hAuthed(s.handleMCPServerDelete))
+	m.HandleFunc("POST /api/mcp/servers/{id}/discover", s.hAuthed(s.handleMCPServerDiscover))
+	m.HandleFunc("POST /api/mcp/servers/{id}/invoke", s.hAuthed(s.handleMCPServerInvoke))
+	m.HandleFunc("GET /api/agents", s.hAuthed(s.handlePlatformAgents))
+	m.HandleFunc("POST /api/agents", s.hAuthed(s.handlePlatformAgentSave))
+	m.HandleFunc("DELETE /api/agents/{id}", s.hAuthed(s.handlePlatformAgentDelete))
+	m.HandleFunc("POST /api/agents/{id}/chat", s.hAuthed(s.handlePlatformAgentChat))
+	m.HandleFunc("GET /api/agents/{id}/messages", s.hAuthed(s.handlePlatformAgentMessages))
+	m.HandleFunc("GET /api/chains", s.hAuthed(s.handleChains))
+	m.HandleFunc("POST /api/chains", s.hAuthed(s.handleChainSave))
+	m.HandleFunc("DELETE /api/chains/{id}", s.hAuthed(s.handleChainDelete))
+	m.HandleFunc("POST /api/chains/{id}/run", s.hAuthed(s.handleChainRun))
+	m.HandleFunc("GET /api/gateway/binding", s.hAuthed(s.handleGatewayBinding))
+	m.HandleFunc("POST /api/gateway/binding", s.hAuthed(s.handleGatewayBindingSave))
+	m.HandleFunc("POST /api/gateway/binding/probe", s.hAuthed(s.handleGatewayBindingProbe))
+	m.HandleFunc("POST /mcp", s.handleMCPProtocol)
+}
+
+func (s *Server) handlePlatformOverview(w http.ResponseWriter, r *http.Request, ident Identity) {
+	st := s.Platform.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok": true, "version": Version, "models": len(st.Models), "mcpServers": len(st.Servers),
+		"agents": len(st.Agents), "chains": len(st.Chains), "gatewayStatus": st.GatewayStatus,
+	})
+}
+
+// ---- 模型提供商 ----
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request, ident Identity) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "models": s.Platform.Snapshot().Models})
+}
+
+func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	var in struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Kind     string `json:"kind"`
+		BaseURL  string `json:"baseUrl"`
+		Model    string `json:"model"`
+		APIKey   string `json:"apiKey"`
+		ClearKey bool   `json:"clearKey"`
+	}
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.BaseURL = strings.TrimSpace(in.BaseURL)
+	in.Model = strings.TrimSpace(in.Model)
+	in.Kind = normalizeModelKind(in.Kind)
+	if in.Kind != "openai" && in.Kind != "anthropic" {
+		writeErr(w, http.StatusBadRequest, "kind 仅支持 openai / anthropic")
+		return
+	}
+	if in.BaseURL == "" || !(strings.HasPrefix(in.BaseURL, "http://") || strings.HasPrefix(in.BaseURL, "https://")) {
+		writeErr(w, http.StatusBadRequest, "baseUrl 必须是 http(s) 地址")
+		return
+	}
+	if in.Model == "" || in.Name == "" {
+		writeErr(w, http.StatusBadRequest, "name 与 model 不能为空")
+		return
+	}
+	s.Platform.mu.Lock()
+	defer s.Platform.mu.Unlock()
+	idx := -1
+	for i := range s.Platform.state.Models {
+		if s.Platform.state.Models[i].ID == in.ID && in.ID != "" {
+			idx = i
+		}
+	}
+	if in.ID == "" {
+		in.ID = randID("mdl", 6)
+	}
+	var prev ModelProvider
+	if idx >= 0 {
+		prev = s.Platform.state.Models[idx]
+	}
+	m := ModelProvider{ID: in.ID, Name: in.Name, Kind: in.Kind, BaseURL: in.BaseURL, Model: in.Model, CreatedAt: prev.CreatedAt, Status: "configured"}
+	if m.CreatedAt == "" {
+		m.CreatedAt = nowStamp()
+	}
+	if in.ClearKey {
+		m.KeySealed, m.KeyMasked, m.HasKey = "", "", false
+	} else if in.APIKey != "" {
+		sealed, err := s.Platform.box.seal(in.APIKey)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "密钥加密失败")
+			return
+		}
+		m.KeySealed, m.KeyMasked, m.HasKey = sealed, maskKey(in.APIKey), true
+	} else {
+		m.KeySealed, m.KeyMasked, m.HasKey = prev.KeySealed, prev.KeyMasked, prev.HasKey
+	}
+	if idx >= 0 {
+		s.Platform.state.Models[idx] = m
+	} else {
+		s.Platform.state.Models = append(s.Platform.state.Models, m)
+	}
+	if err := s.Platform.persistLocked(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+		return
+	}
+	out := m
+	out.KeySealed = ""
+	s.Store.Audit(ident, "model.save", m.ID, m.Name+" / "+m.Kind+" / "+m.BaseURL, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "model": out})
+}
+
+func (s *Server) handleModelDelete(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	s.Platform.mu.Lock()
+	found := false
+	for i := range s.Platform.state.Models {
+		if s.Platform.state.Models[i].ID == id {
+			s.Platform.state.Models = append(s.Platform.state.Models[:i], s.Platform.state.Models[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if found {
+		_ = s.Platform.persistLocked()
+	}
+	s.Platform.mu.Unlock()
+	if !found {
+		writeErr(w, http.StatusNotFound, "模型提供商不存在")
+		return
+	}
+	s.Store.Audit(ident, "model.delete", id, "", true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	p, ok := s.Platform.getModel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "模型提供商不存在")
+		return
+	}
+	key, err := s.Platform.decryptModelKey(p)
+	status, errText := "reachable", ""
+	if err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		_, err = probeProvider(ctx, p, key)
+	}
+	if err != nil {
+		status, errText = "unreachable", err.Error()
+	}
+	s.Platform.mu.Lock()
+	for i := range s.Platform.state.Models {
+		if s.Platform.state.Models[i].ID == id {
+			s.Platform.state.Models[i].Status = status
+			s.Platform.state.Models[i].LastProbe = nowStamp()
+			s.Platform.state.Models[i].LastError = errText
+		}
+	}
+	_ = s.Platform.persistLocked()
+	s.Platform.mu.Unlock()
+	s.Store.Audit(ident, "model.probe", id, status+" "+snippetText(errText, 120), status == "reachable")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "status": status, "error": errText})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": status})
+}
+
+func (s *Server) handleModelChat(w http.ResponseWriter, r *http.Request, ident Identity) {
+	id := r.PathValue("id")
+	p, ok := s.Platform.getModel(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "模型提供商不存在")
+		return
+	}
+	var in struct {
+		Messages []LLMMessage `json:"messages"`
+		Prompt   string       `json:"prompt"`
+		Model    string       `json:"model"`
+		System   string       `json:"system"`
+	}
+	if err := decodeBody(r, &in, 2<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	msgs := in.Messages
+	if in.System != "" {
+		msgs = append([]LLMMessage{{Role: "system", Content: in.System}}, msgs...)
+	}
+	if in.Prompt != "" {
+		msgs = append(msgs, LLMMessage{Role: "user", Content: in.Prompt})
+	}
+	if len(msgs) == 0 {
+		writeErr(w, http.StatusBadRequest, "messages 或 prompt 不能为空")
+		return
+	}
+	key, err := s.Platform.decryptModelKey(p)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	reply, err := callModel(ctx, p, key, in.Model, msgs, nil)
+	if err != nil {
+		s.Store.Audit(ident, "model.chat", id, "error: "+snippetText(err.Error(), 120), false)
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.Store.Audit(ident, "model.chat", id, "model="+reply.RawModel, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "reply": reply})
+}
+
+// ---- MCP Host ----
+
+func (s *Server) handleMCPServers(w http.ResponseWriter, r *http.Request, ident Identity) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "servers": s.Platform.Snapshot().Servers})
+}
+
+func (s *Server) handleMCPServerSave(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	var in MCPServer
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.Transport = strings.ToLower(strings.TrimSpace(in.Transport))
+	if in.Name == "" {
+		writeErr(w, http.StatusBadRequest, "name 不能为空")
+		return
+	}
+	if in.Transport == "" {
+		in.Transport = "http"
+	}
+	if in.Transport != "http" && in.Transport != "stdio" {
+		writeErr(w, http.StatusBadRequest, "transport 仅支持 http / stdio")
+		return
+	}
+	if in.Transport == "http" && !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		writeErr(w, http.StatusBadRequest, "HTTP MCP 需要合法的 http(s) url")
+		return
+	}
+	if in.Transport == "stdio" && strings.TrimSpace(in.Command) == "" {
+		writeErr(w, http.StatusBadRequest, "stdio MCP 需要 command")
+		return
+	}
+	s.Platform.mu.Lock()
+	defer s.Platform.mu.Unlock()
+	idx := -1
+	if in.ID != "" {
+		for i := range s.Platform.state.Servers {
+			if s.Platform.state.Servers[i].ID == in.ID {
+				idx = i
+			}
+		}
+	}
+	if in.ID == "" {
+		in.ID = randID("mcp", 6)
+	}
+	in.Tools = nil
+	in.Status = "configured"
+	in.LastError = ""
+	in.LastProbe = ""
+	if in.CreatedAt == "" {
+		in.CreatedAt = nowStamp()
+	}
+	if idx >= 0 {
+		in.CreatedAt = s.Platform.state.Servers[idx].CreatedAt
+		s.Platform.state.Servers[idx] = in
+	} else {
+		s.Platform.state.Servers = append(s.Platform.state.Servers, in)
+	}
+	if err := s.Platform.persistLocked(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+		return
+	}
+	s.Store.Audit(ident, "mcp.save", in.ID, in.Name+" / "+in.Transport, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "server": in})
+}
+
+func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	s.Platform.mu.Lock()
+	found := false
+	for i := range s.Platform.state.Servers {
+		if s.Platform.state.Servers[i].ID == id {
+			s.Platform.state.Servers = append(s.Platform.state.Servers[:i], s.Platform.state.Servers[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if found {
+		_ = s.Platform.persistLocked()
+	}
+	s.Platform.mu.Unlock()
+	if !found {
+		writeErr(w, http.StatusNotFound, "MCP 服务器不存在")
+		return
+	}
+	s.Store.Audit(ident, "mcp.delete", id, "", true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func (s *Server) handleMCPServerDiscover(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	srv, ok := s.Platform.getServer(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "MCP 服务器不存在")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	_ = discoverMCPServer(ctx, &srv)
+	s.Platform.mu.Lock()
+	for i := range s.Platform.state.Servers {
+		if s.Platform.state.Servers[i].ID == id {
+			s.Platform.state.Servers[i].Tools = srv.Tools
+			s.Platform.state.Servers[i].Status = srv.Status
+			s.Platform.state.Servers[i].LastProbe = srv.LastProbe
+			s.Platform.state.Servers[i].LastError = srv.LastError
+		}
+	}
+	_ = s.Platform.persistLocked()
+	s.Platform.mu.Unlock()
+	s.Store.Audit(ident, "mcp.discover", id, fmt.Sprintf("status=%s tools=%d", srv.Status, len(srv.Tools)), srv.Status == "connected")
+	if srv.Status != "connected" {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "server": srv, "error": srv.LastError})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "server": srv})
+}
+
+func (s *Server) handleMCPServerInvoke(w http.ResponseWriter, r *http.Request, ident Identity) {
+	id := r.PathValue("id")
+	srv, ok := s.Platform.getServer(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "MCP 服务器不存在")
+		return
+	}
+	var in struct {
+		Tool      string                 `json:"tool"`
+		Arguments map[string]interface{} `json:"arguments"`
+	}
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Tool == "" {
+		writeErr(w, http.StatusBadRequest, "tool 不能为空")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	out, err := callMCPTool(ctx, srv, in.Tool, in.Arguments)
+	s.Store.Audit(ident, "mcp.invoke", id+"/"+in.Tool, fmt.Sprintf("ok=%v", err == nil), err == nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "output": out, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "output": out})
+}
+
+// ---- 平台智能体 ----
+
+func (s *Server) handlePlatformAgents(w http.ResponseWriter, r *http.Request, ident Identity) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "agents": s.Platform.Snapshot().Agents})
+}
+
+func (s *Server) handlePlatformAgentSave(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	var in PlatformAgent
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || in.ProviderID == "" {
+		writeErr(w, http.StatusBadRequest, "name 与 providerId 不能为空")
+		return
+	}
+	if _, ok := s.Platform.getModel(in.ProviderID); !ok {
+		writeErr(w, http.StatusBadRequest, "providerId 对应的模型提供商不存在")
+		return
+	}
+	if strings.TrimSpace(in.SystemPrompt) == "" {
+		in.SystemPrompt = "你是 TarsMind 中的智能体，请用简洁、可执行的方式回答。"
+	}
+	s.Platform.mu.Lock()
+	defer s.Platform.mu.Unlock()
+	idx := -1
+	if in.ID != "" {
+		for i := range s.Platform.state.Agents {
+			if s.Platform.state.Agents[i].ID == in.ID {
+				idx = i
+			}
+		}
+	}
+	if in.ID == "" {
+		in.ID = randID("agt", 6)
+	}
+	if in.CreatedAt == "" {
+		in.CreatedAt = nowStamp()
+	}
+	if idx >= 0 {
+		in.CreatedAt = s.Platform.state.Agents[idx].CreatedAt
+		s.Platform.state.Agents[idx] = in
+	} else {
+		s.Platform.state.Agents = append(s.Platform.state.Agents, in)
+	}
+	if err := s.Platform.persistLocked(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+		return
+	}
+	s.Store.Audit(ident, "agent.save", in.ID, in.Name, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "agent": in})
+}
+
+func (s *Server) handlePlatformAgentDelete(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	s.Platform.mu.Lock()
+	found := false
+	for i := range s.Platform.state.Agents {
+		if s.Platform.state.Agents[i].ID == id {
+			s.Platform.state.Agents = append(s.Platform.state.Agents[:i], s.Platform.state.Agents[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if found {
+		_ = s.Platform.persistLocked()
+	}
+	s.Platform.mu.Unlock()
+	if !found {
+		writeErr(w, http.StatusNotFound, "智能体不存在")
+		return
+	}
+	s.Store.Audit(ident, "agent.delete", id, "", true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func (s *Server) handlePlatformAgentChat(w http.ResponseWriter, r *http.Request, ident Identity) {
+	id := r.PathValue("id")
+	var in struct {
+		Prompt    string `json:"prompt"`
+		SessionID string `json:"sessionId"`
+	}
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	res, err := s.runAgent(ctx, ident, id, in.SessionID, in.Prompt)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "result": res})
+}
+
+func (s *Server) handlePlatformAgentMessages(w http.ResponseWriter, r *http.Request, ident Identity) {
+	id := r.PathValue("id")
+	sessionID := r.URL.Query().Get("sessionId")
+	s.Platform.mu.RLock()
+	defer s.Platform.mu.RUnlock()
+	out := []ChatMessage{}
+	for sid, msgs := range s.Platform.state.Chats {
+		if sessionID != "" && sid != sessionID {
+			continue
+		}
+		for _, m := range msgs {
+			if m.AgentID == id {
+				out = append(out, m)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "messages": out})
+}
+
+// ---- 链路 ----
+
+func (s *Server) handleChains(w http.ResponseWriter, r *http.Request, ident Identity) {
+	st := s.Platform.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "chains": st.Chains, "runs": st.ChainRuns})
+}
+
+func (s *Server) handleChainSave(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	var in Chain
+	if err := decodeBody(r, &in, 2<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || len(in.Steps) == 0 {
+		writeErr(w, http.StatusBadRequest, "name 与 steps 不能为空")
+		return
+	}
+	seen := map[string]bool{}
+	for i := range in.Steps {
+		st := &in.Steps[i]
+		if st.ID == "" {
+			st.ID = fmt.Sprintf("step%d", i+1)
+		}
+		if seen[st.ID] {
+			writeErr(w, http.StatusBadRequest, "步骤 id 重复: "+st.ID)
+			return
+		}
+		seen[st.ID] = true
+		switch st.Type {
+		case "prompt":
+			if st.Prompt == "" || st.ProviderID == "" {
+				writeErr(w, http.StatusBadRequest, "prompt 步骤需要 providerId 与 prompt")
+				return
+			}
+		case "agent":
+			if _, ok := s.Platform.getAgent(st.AgentID); !ok {
+				writeErr(w, http.StatusBadRequest, "agent 步骤引用了不存在的智能体: "+st.AgentID)
+				return
+			}
+		case "mcp":
+			if _, ok := s.Platform.getServer(st.ServerID); !ok {
+				writeErr(w, http.StatusBadRequest, "mcp 步骤引用了不存在的服务器: "+st.ServerID)
+				return
+			}
+			if st.Tool == "" {
+				writeErr(w, http.StatusBadRequest, "mcp 步骤缺少 tool")
+				return
+			}
+		default:
+			writeErr(w, http.StatusBadRequest, "不支持的步骤类型: "+st.Type)
+			return
+		}
+	}
+	s.Platform.mu.Lock()
+	defer s.Platform.mu.Unlock()
+	idx := -1
+	if in.ID != "" {
+		for i := range s.Platform.state.Chains {
+			if s.Platform.state.Chains[i].ID == in.ID {
+				idx = i
+			}
+		}
+	}
+	if in.ID == "" {
+		in.ID = randID("chn", 6)
+	}
+	if in.CreatedAt == "" {
+		in.CreatedAt = nowStamp()
+	}
+	if idx >= 0 {
+		in.CreatedAt = s.Platform.state.Chains[idx].CreatedAt
+		s.Platform.state.Chains[idx] = in
+	} else {
+		s.Platform.state.Chains = append(s.Platform.state.Chains, in)
+	}
+	if err := s.Platform.persistLocked(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+		return
+	}
+	s.Store.Audit(ident, "chain.save", in.ID, in.Name, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "chain": in})
+}
+
+func (s *Server) handleChainDelete(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	id := r.PathValue("id")
+	s.Platform.mu.Lock()
+	found := false
+	for i := range s.Platform.state.Chains {
+		if s.Platform.state.Chains[i].ID == id {
+			s.Platform.state.Chains = append(s.Platform.state.Chains[:i], s.Platform.state.Chains[i+1:]...)
+			found = true
+			break
+		}
+	}
+	if found {
+		_ = s.Platform.persistLocked()
+	}
+	s.Platform.mu.Unlock()
+	if !found {
+		writeErr(w, http.StatusNotFound, "链路不存在")
+		return
+	}
+	s.Store.Audit(ident, "chain.delete", id, "", true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func (s *Server) handleChainRun(w http.ResponseWriter, r *http.Request, ident Identity) {
+	id := r.PathValue("id")
+	var in struct {
+		Input string `json:"input"`
+	}
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+	run, err := s.runChain(ctx, ident, id, in.Input)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": run.OK, "run": run})
+}
+
+// ---- TSG 网关密钥绑定 ----
+
+func gatewayBindingView(st PlatformState) map[string]interface{} {
+	return map[string]interface{}{
+		"ok": true, "gatewayUrl": st.GatewayURL, "keyMasked": st.GatewayKeyMasked, "hasKey": st.GatewayKeySealed != "",
+		"status": st.GatewayStatus, "lastProbe": st.GatewayLastProbe, "lastError": st.GatewayLastError,
+	}
+}
+
+func (s *Server) handleGatewayBinding(w http.ResponseWriter, r *http.Request, ident Identity) {
+	writeJSON(w, http.StatusOK, gatewayBindingView(s.Platform.Snapshot()))
+}
+
+func (s *Server) handleGatewayBindingSave(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	var in struct {
+		URL      string `json:"gatewayUrl"`
+		Key      string `json:"key"`
+		ClearKey bool   `json:"clearKey"`
+	}
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.URL = strings.TrimRight(strings.TrimSpace(in.URL), "/")
+	if in.URL != "" && !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		writeErr(w, http.StatusBadRequest, "gatewayUrl 必须是 http(s) 地址")
+		return
+	}
+	s.Platform.mu.Lock()
+	if in.URL != "" {
+		s.Platform.state.GatewayURL = in.URL
+	}
+	if in.ClearKey {
+		s.Platform.state.GatewayKeySealed, s.Platform.state.GatewayKeyMasked = "", ""
+	} else if in.Key != "" {
+		sealed, err := s.Platform.box.seal(in.Key)
+		if err != nil {
+			s.Platform.mu.Unlock()
+			writeErr(w, http.StatusInternalServerError, "密钥加密失败")
+			return
+		}
+		s.Platform.state.GatewayKeySealed, s.Platform.state.GatewayKeyMasked = sealed, maskKey(in.Key)
+	}
+	s.Platform.state.GatewayStatus = "configured"
+	_ = s.Platform.persistLocked()
+	gwURL := s.Platform.state.GatewayURL
+	s.Platform.mu.Unlock()
+	s.Store.Audit(ident, "gateway.binding", gwURL, "key_updated="+fmt.Sprint(in.Key != ""), true)
+	writeJSON(w, http.StatusOK, gatewayBindingView(s.Platform.Snapshot()))
+}
+
+func (s *Server) handleGatewayBindingProbe(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if !CanWrite(ident.Role) {
+		writeErr(w, http.StatusForbidden, "当前角色只读")
+		return
+	}
+	st := s.Platform.Snapshot()
+	base := strings.TrimRight(st.GatewayURL, "/")
+	if base == "" {
+		base = strings.TrimRight(s.Gateway, "/")
+	}
+	key, err := s.Platform.box.open(st.GatewayKeySealed)
+	status, errText := "reachable", ""
+	if err != nil {
+		status, errText = "unreachable", err.Error()
+	} else if base == "" {
+		status, errText = "unreachable", "未配置 gatewayUrl"
+	} else {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+		req.Header.Set("User-Agent", "TarsMind/"+Version)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("X-TSG-Key", key)
+		}
+		resp, e := (&http.Client{Timeout: 6 * time.Second}).Do(req)
+		if e != nil {
+			status, errText = "unreachable", e.Error()
+		} else {
+			resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				status, errText = "unreachable", fmt.Sprintf("HTTP %d", resp.StatusCode)
+			}
+		}
+	}
+	s.Platform.mu.Lock()
+	s.Platform.state.GatewayURL = base
+	s.Platform.state.GatewayStatus = status
+	s.Platform.state.GatewayLastProbe = nowStamp()
+	s.Platform.state.GatewayLastError = errText
+	_ = s.Platform.persistLocked()
+	s.Platform.mu.Unlock()
+	s.Store.Audit(ident, "gateway.probe", base, status+" "+snippetText(errText, 100), status == "reachable")
+	view := gatewayBindingView(s.Platform.Snapshot())
+	view["ok"] = status == "reachable"
+	if errText != "" {
+		view["error"] = errText
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// ---- TarsMind 自身作为 MCP Server（POST /mcp，JSON-RPC 2.0） ----
+
+func builtinMCPTools() []map[string]interface{} {
+	obj := func(props map[string]interface{}, req ...string) map[string]interface{} {
+		p := map[string]interface{}{"type": "object", "properties": props}
+		if len(req) > 0 {
+			p["required"] = req
+		}
+		return p
+	}
+	return []map[string]interface{}{
+		{"name": "tarsmind_overview", "description": "查看 TarsMind 平台概览（模型/MCP/智能体/链路数量）", "inputSchema": obj(map[string]interface{}{})},
+		{"name": "tarsmind_projects_list", "description": "列出 TarsMind 项目", "inputSchema": obj(map[string]interface{}{})},
+		{"name": "tarsmind_agents_list", "description": "列出可调用的智能体", "inputSchema": obj(map[string]interface{}{})},
+		{"name": "tarsmind_agent_chat", "description": "调用指定智能体进行对话（含工具循环）", "inputSchema": obj(map[string]interface{}{
+			"agentId": map[string]interface{}{"type": "string"}, "prompt": map[string]interface{}{"type": "string"}, "sessionId": map[string]interface{}{"type": "string"},
+		}, "agentId", "prompt")},
+		{"name": "tarsmind_chain_run", "description": "运行一条已保存的编排链路", "inputSchema": obj(map[string]interface{}{
+			"chainId": map[string]interface{}{"type": "string"}, "input": map[string]interface{}{"type": "string"},
+		}, "chainId", "input")},
+	}
+}
+
+func mcpTextResult(text string, isErr bool) map[string]interface{} {
+	return map[string]interface{}{"content": []map[string]interface{}{{"type": "text", "text": text}}, "isError": isErr}
+}
+
+func (s *Server) handleMCPProtocol(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeErr(w, http.StatusMethodNotAllowed, "仅支持 POST JSON-RPC")
+		return
+	}
+	if !s.authorized(r) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		JSONRPC string                 `json:"jsonrpc"`
+		ID      interface{}            `json:"id"`
+		Method  string                 `json:"method"`
+		Params  map[string]interface{} `json:"params"`
+	}
+	if err := decodeBody(r, &req, 2<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ID == nil {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	respond := func(result interface{}, rpcErr string) {
+		out := map[string]interface{}{"jsonrpc": "2.0", "id": req.ID}
+		if rpcErr != "" {
+			out["error"] = map[string]interface{}{"code": -32000, "message": rpcErr}
+		} else {
+			out["result"] = result
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+	ident := s.identityFrom(r)
+	switch req.Method {
+	case "initialize":
+		respond(map[string]interface{}{
+			"protocolVersion": "2025-06-18",
+			"capabilities":    map[string]interface{}{"tools": map[string]interface{}{"listChanged": false}},
+			"serverInfo":      map[string]interface{}{"name": "tarsmind", "version": Version},
+		}, "")
+	case "ping":
+		respond(map[string]interface{}{}, "")
+	case "tools/list":
+		respond(map[string]interface{}{"tools": builtinMCPTools()}, "")
+	case "tools/call":
+		name, _ := req.Params["name"].(string)
+		args, _ := req.Params["arguments"].(map[string]interface{})
+		if args == nil {
+			args = map[string]interface{}{}
+		}
+		switch name {
+		case "tarsmind_overview":
+			st := s.Platform.Snapshot()
+			b, _ := json.Marshal(map[string]interface{}{"version": Version, "models": len(st.Models), "mcpServers": len(st.Servers), "agents": len(st.Agents), "chains": len(st.Chains), "projects": len(s.Store.ListProjects())})
+			respond(mcpTextResult(string(b), false), "")
+		case "tarsmind_projects_list":
+			b, _ := json.Marshal(s.Store.ListProjects())
+			respond(mcpTextResult(string(b), false), "")
+		case "tarsmind_agents_list":
+			b, _ := json.Marshal(s.Platform.Snapshot().Agents)
+			respond(mcpTextResult(string(b), false), "")
+		case "tarsmind_agent_chat":
+			agentID, _ := args["agentId"].(string)
+			prompt, _ := args["prompt"].(string)
+			sessionID, _ := args["sessionId"].(string)
+			if agentID == "" || prompt == "" {
+				respond(mcpTextResult("agentId 与 prompt 必填", true), "")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+			defer cancel()
+			res, err := s.runAgent(ctx, ident, agentID, sessionID, prompt)
+			if err != nil {
+				respond(mcpTextResult(err.Error(), true), "")
+				return
+			}
+			b, _ := json.Marshal(res)
+			respond(mcpTextResult(string(b), false), "")
+		case "tarsmind_chain_run":
+			chainID, _ := args["chainId"].(string)
+			input, _ := args["input"].(string)
+			if chainID == "" {
+				respond(mcpTextResult("chainId 必填", true), "")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+			defer cancel()
+			run, err := s.runChain(ctx, ident, chainID, input)
+			if err != nil {
+				respond(mcpTextResult(err.Error(), true), "")
+				return
+			}
+			b, _ := json.Marshal(run)
+			respond(mcpTextResult(string(b), !run.OK), "")
+		default:
+			respond(mcpTextResult("未知工具: "+name, true), "")
+		}
+	default:
+		respond(nil, "method not found: "+req.Method)
+	}
+}
+
+var _ = errors.New // keep errors import stable across edits

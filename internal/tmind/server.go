@@ -22,6 +22,7 @@ var webFS embed.FS
 type Server struct {
 	Store    *Store
 	Mesh     *MeshService
+	Platform *Platform
 	Token    string
 	Mode     string // standalone / gateway-embedded
 	Gateway  string // 已连接或探测中的网关地址
@@ -61,7 +62,11 @@ func NewServer(dataDir, token, gatewayURL string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Store: st, Mesh: meshSvc, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
+	plat, err := NewPlatform(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Store: st, Mesh: meshSvc, Platform: plat, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
 	s.routes()
 	return s, nil
 }
@@ -158,6 +163,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/projects/{id}/connectors/{cid}/probe", s.hAuthed(s.handleConnectorProbe))
 	m.HandleFunc("DELETE /api/projects/{id}/connectors/{cid}", s.hAuthed(s.handleConnectorDelete))
 	m.HandleFunc("GET /api/projects/{id}/events", s.hAuthed(s.handleSSE))
+	s.platformRoutes(m)
 
 	sub, _ := fs.Sub(webFS, "web")
 	fileServer := http.FileServer(http.FS(sub))
