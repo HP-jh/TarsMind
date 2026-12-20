@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TarsMind · 智能体写作与交互编排</title>
+<meta name="description" content="TarsMind — 跨客户端跨环境的智能体写作与交互编排软件">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%237c5cff%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27%3ET%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#1e1e1e">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body data-mode="obsidian">
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">T</span>
+    <span class="brand-name">TarsMind</span>
+    <span class="shell-name" id="shellModeLabel">Vault</span>
+    <span class="ver" id="verBadge"></span>
+  </div>
+  <div class="top-meta">
+    <a class="chip link-chip" href="/agent.html">✦ 智能体工作台</a>
+    <span class="chip" id="modeBadge">连接中…</span>
+    <span class="chip chip-dim" id="gatewayChip">网关探测中</span>
+    <label class="id-switch" title="切换多用户预览角色">身份
+      <select id="roleSelect" aria-label="切换身份角色">
+        <option value="">本地管理员</option>
+        <option value="admin">admin</option>
+        <option value="team_lead">team_lead</option>
+        <option value="user">user</option>
+        <option value="agent">agent</option>
+        <option value="verifier">verifier</option>
+        <option value="guest">guest</option>
+      </select>
+    </label>
+    <span class="chip chip-id" id="identityChip">未登录</span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="side" id="side">
+    <div class="vault-card">
+      <div class="vault-ico">T</div>
+      <div class="vault-text">
+        <b>TarsMind Vault</b>
+        <span>本地知识库 · 写作与图谱</span>
+      </div>
+    </div>
+    <div class="side-block">
+      <label class="side-label" for="projSelect">当前项目</label>
+      <select id="projSelect" class="inp"></select>
+      <div class="row two-btns">
+        <button class="btn btn-sm" id="btnNewProj">＋ 故事模板</button>
+        <button class="btn btn-sm" id="btnNewBlank">＋ 空白</button>
+      </div>
+      <div class="row two-btns">
+        <button class="btn btn-sm" id="btnExport">导出 .tmind</button>
+        <label class="btn btn-sm">导入<input type="file" id="fileImport" accept=".tmind,.json,.mindmap.json" hidden></label>
+      </div>
+    </div>
+
+    <div class="nav-group obs-group">
+      <div class="side-label">编辑工作区</div>
+      <nav class="side-nav" aria-label="编辑视图">
+        <button class="nav-item active" data-view="doc"><span class="ni-ico">▤</span><span>文档</span></button>
+        <button class="nav-item" data-view="map"><span class="ni-ico">⌘</span><span>思维导图</span></button>
+      </nav>
+    </div>
+
+    <div class="nav-group fs-group">
+      <div class="side-label">飞书协作台</div>
+      <nav class="side-nav" aria-label="协作视图">
+        <button class="nav-item" data-view="timeline"><span class="ni-ico">◷</span><span>时间轴</span></button>
+        <button class="nav-item" data-view="chat"><span class="ni-ico">◌</span><span>群聊</span></button>
+        <button class="nav-item" data-view="system"><span class="ni-ico">▦</span><span>系统目录</span></button>
+        <button class="nav-item" data-view="people"><span class="ni-ico">◎</span><span>智能体与连接器</span></button>
+      </nav>
+    </div>
+
+    <a class="side-agent-link" href="/agent.html"><span>✦</span><div><b>智能体工作台</b><small>模型 · MCP · 链路 · 网关</small></div></a>
+    <div class="side-foot" id="sideFoot">本地模式 · 数据仅保存在本机</div>
+  </aside>
+
+  <main class="main" id="main">
+    <!-- Obsidian 风格标签栏（仅文档/导图显示） -->
+    <div class="obs-tabs" id="obsTabs">
+      <button class="obs-tab active" data-view="doc"><span class="obs-dot">●</span> 文档 <span class="obs-x">×</span></button>
+      <button class="obs-tab" data-view="map"><span class="obs-dot dot-map">●</span> 思维导图 <span class="obs-x">×</span></button>
+      <div class="obs-tabs-space"></div>
+      <span class="obs-status"><span class="obs-pulse"></span> 本地已连接</span>
+    </div>
+
+    <!-- 飞书风格页面标题（仅协作视图显示） -->
+    <div class="fs-head" id="fsHead">
+      <div class="fs-head-main">
+        <span class="fs-head-ico" id="fsHeadIco">◷</span>
+        <div>
+          <h1 id="feishuTitle">项目时间轴</h1>
+          <p id="feishuSub">拖动排序、里程碑与心跳事件，改动实时同步</p>
+        </div>
+      </div>
+      <div class="fs-head-tools"><span class="fs-pill">飞书协作台</span><span class="fs-pill fs-pill-soft" id="fsProjectName">当前项目</span></div>
+    </div>
+
+    <!-- ============ Obsidian：文档编辑器 ============ -->
+    <section class="view active" id="view-doc">
+      <div class="obs-doc-layout">
+        <div class="obs-editor-pane">
+          <div class="obs-note-head">
+            <div class="obs-breadcrumb">TarsMind Vault <span>/</span> <b id="docProjectName">项目</b> <span>/</span> 文档</div>
+            <div class="row obs-note-tools">
+              <div class="seg" id="docModes">
+                <button data-mode="edit" class="active" title="所见即所得编辑">编辑</button>
+                <button data-mode="read" title="纯阅读视图，只读">阅读</button>
+                <button data-mode="split" title="左侧 Markdown 源码，右侧实时预览">分栏</button>
+                <button data-mode="source" title="纯 Markdown 源码编辑">源码</button>
+              </div>
+              <button class="btn btn-sm btn-primary" id="btnDocSave">保存</button>
+            </div>
+          </div>
+          <div class="obs-toolbar-wrap">
+            <div class="richtool" id="richTool">
+              <button data-cmd="formatBlock:h1" title="标题 1">H1</button>
+              <button data-cmd="formatBlock:h2" title="标题 2">H2</button>
+              <button data-cmd="formatBlock:h3" title="标题 3">H3</button>
+              <span class="tool-sep"></span>
+              <button data-cmd="bold" title="加粗 (Ctrl+B)"><b>B</b></button>
+              <button data-cmd="italic" title="斜体 (Ctrl+I)"><i>I</i></button>
+              <button data-cmd="strikeThrough" title="删除线"><s>S</s></button>
+              <span class="tool-sep"></span>
+              <button data-cmd="insertUnorderedList" title="无序列表">• 列表</button>
+              <button data-cmd="insertOrderedList" title="有序列表">1. 列表</button>
+              <button data-act="task" title="任务清单 (- [ ])">☐ 任务</button>
+              <button data-cmd="formatBlock:blockquote" title="引用 (输入 > 再按空格)">❝ 引用</button>
+              <button data-cmd="formatBlock:pre" title="代码块">代码</button>
+              <button data-act="table" title="表格">▦ 表格</button>
+              <button data-act="wiki" title="插入双链 (Ctrl+K)">↗ 双链</button>
+            </div>
+          </div>
+          <div class="doc-wrap mode-edit" id="docWrap">
+            <textarea id="docSource" class="doc-source" spellcheck="false" aria-label="Markdown 源码" placeholder="在这里写 Markdown…"></textarea>
+            <div id="docPreview" class="doc-preview markdown" contenteditable="true" spellcheck="false" aria-label="富文本编辑器" data-placeholder="开始书写… 输入 #、- 或 > 再按空格可快速排版"></div>
+          </div>
+          <div class="obs-statusbar">
+            <div class="obs-status-left">
+              <span class="obs-status-text" id="docState">已加载</span>
+              <span class="obs-save-hint">自动保存 · Ctrl+S 立即保存</span>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" id="btnDocxExport">导出 Word</button>
+              <label class="btn btn-sm">导入 Word<input type="file" id="fileDocx" accept=".docx" hidden></label>
+              <label class="btn btn-sm">插入附件<input type="file" id="fileAttach" hidden></label>
+            </div>
+          </div>
+        </div>
+        <aside class="doc-side obs-rightbar">
+          <div class="obs-side-card">
+            <div class="obs-side-title"><span>⌸ 大纲</span><small>OUTLINE</small></div>
+            <div id="docOutline" class="list"></div>
+          </div>
+          <div class="obs-side-card">
+            <div class="obs-side-title"><span>↗ 双链与反向链接</span><small>LINKS</small></div>
+            <div id="docLinks" class="list"></div>
+          </div>
+          <div class="obs-side-card">
+            <div class="obs-side-title"><span># 标签 / 搜索 / 修订</span><small>META</small></div>
+            <div class="tags" id="docTags"></div>
+            <input class="inp obs-search" id="docSearch" placeholder="搜索当前文档…">
+            <div id="docSearchResults" class="list"></div>
+            <div class="obs-side-sub">修订历史</div>
+            <div id="docRevisions" class="list"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ Obsidian：图谱式思维导图 ============ -->
+    <section class="view" id="view-map">
+      <div class="obs-map-layout">
+        <div class="obs-map-pane">
+          <div class="obs-note-head">
+            <div class="obs-breadcrumb">TarsMind Vault <span>/</span> <b id="mapProjectName">项目</b> <span>/</span> 思维导图 <span class="obs-badge">9 层语义图谱</span></div>
+            <div class="row obs-note-tools" id="mapCtl">
+              <select class="inp map-mini-select" id="newNodeType" title="要新增的节点类型"></select>
+              <button class="btn btn-sm" id="btnAddNode" title="以当前选中节点为父节点新建节点">＋ 节点</button>
+              <select class="inp map-mini-select" id="mapStatusFilter" title="按状态过滤">
+                <option value="">全部状态</option>
+                <option value="pending">待处理</option>
+                <option value="running">运行中</option>
+                <option value="waiting">等待中</option>
+                <option value="done">已完成</option>
+                <option value="blocked">受阻</option>
+                <option value="failed">失败</option>
+              </select>
+              <span class="tool-sep"></span>
+              <label class="slider-lbl">X<input type="range" id="mapRotate" min="-60" max="60" value="0" title="旋转 X 轴"></label>
+              <label class="slider-lbl">Y<input type="range" id="mapRotY" min="-80" max="80" value="0" title="旋转 Y 轴"></label>
+              <button class="btn btn-sm" id="btnMapZoomOut" title="缩小">−</button>
+              <button class="btn btn-sm" id="btnMapZoomIn" title="放大">＋</button>
+              <button class="btn btn-sm" id="btnMapReset">回正</button>
+              <button class="btn btn-sm btn-primary" id="btnMapSave">保存导图</button>
+              <button class="btn btn-sm" id="btnMapValidate">校验</button>
+            </div>
+          </div>
+          <div class="map-wrap">
+            <div class="map-stage" id="mapStage">
+              <div class="map-world" id="mapWorld"></div>
+              <div class="map-hint">拖动节点 · 滚轮缩放 · 拖滑杆进入 3D · 点击节点在右侧配置智能体/工具/上下文</div>
+            </div>
+          </div>
+          <div class="map-legend" id="mapLayers"></div>
+        </div>
+        <aside class="inspector" id="nodeInspector"><div class="inspector-empty">点击画布中的节点<br><span>查看与编辑节点属性</span></div></aside>
+      </div>
+    </section>
+
+    <!-- ============ 飞书风格：时间轴 ============ -->
+    <section class="view" id="view-timeline">
+      <div class="fs-toolbar">
+        <div class="fs-toolbar-left"><span class="fs-tag fs-tag-blue">任务</span><span class="muted small">拖动 ≡ 调整顺序；勾选里程碑、修改时间点后自动保存并实时广播</span></div>
+        <div class="row">
+          <button class="btn btn-sm btn-primary" id="btnAddHeartbeat">＋ 心跳事件</button>
+          <button class="btn btn-sm" id="btnTl3d">3D 展示</button>
+        </div>
+      </div>
+      <div class="fs-panel">
+        <div class="tl-head-row"><span>顺序</span><span>事件</span><span>里程碑</span><span>时间点</span><span>类型 / 节点</span></div>
+        <div id="tlList" class="tl-list"></div>
+        <div id="tl3d" class="tl3d hidden"></div>
+      </div>
+    </section>
+
+    <!-- ============ 飞书风格：群聊 ============ -->
+    <section class="view" id="view-chat">
+      <div class="chat-shell">
+        <div class="chat-groups fs-panel">
+          <div class="fs-panel-head"><h3>会话列表</h3><button class="btn btn-sm btn-primary" id="btnNewGroup">＋ 建群</button></div>
+          <div id="chatGroupList" class="list chat-group-list"></div>
+        </div>
+        <div class="chat-main fs-panel">
+          <div class="chat-title">
+            <div class="chat-title-main"><div class="chat-avatar" id="chatAvatar">#</div><div><b id="chatTitle">选择一个群</b><div class="muted small" id="chatMembers"></div></div></div>
+            <button class="btn btn-sm" id="btnBindNode">绑定选中节点</button>
+          </div>
+          <div id="chatMsgs" class="chat-msgs"></div>
+          <form id="chatForm" class="chat-input">
+            <input id="chatText" class="inp" placeholder="发消息，或用 /node n1 status=done 等命令操作画布" autocomplete="off">
+            <button class="btn btn-primary" type="submit">发送</button>
+          </form>
+          <div class="chat-tips muted small">命令：<code>/node &lt;id&gt; status=&lt;状态&gt;</code> <code>/update &lt;id&gt; 内容</code> <code>/run &lt;id&gt;</code> <code>/choice &lt;id&gt; 选项</code></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 飞书风格：系统目录 ============ -->
+    <section class="view" id="view-system">
+      <div class="fs-toolbar">
+        <div class="fs-toolbar-left"><span class="fs-tag fs-tag-green">应用目录</span><span class="muted small" id="sysModeNote">独立的系统目录；可添加为 system 节点并绑定/调用</span></div>
+      </div>
+      <div id="sysGrid" class="grid fs-grid"></div>
+    </section>
+
+    <!-- ============ 飞书风格：智能体与连接器 ============ -->
+    <section class="view" id="view-people">
+      <div class="fs-panel">
+        <div class="fs-panel-head"><div><h3>职业模板</h3><span class="muted small">按职业预设模块、偏好模型与记忆提示</span></div></div>
+        <div id="personaGrid" class="grid fs-grid"></div>
+      </div>
+      <div class="fs-panel">
+        <div class="fs-panel-head"><div><h3>智能体一键部署</h3><span class="muted small">生成提示词、工具白名单、沙箱策略与连接器</span></div></div>
+        <div id="agentTpl" class="grid fs-grid"></div>
+        <div class="fs-sub-title">已部署智能体</div>
+        <div id="agentList" class="list"></div>
+      </div>
+      <div class="fs-panel">
+        <div class="fs-panel-head"><div><h3>连接器</h3><span class="muted small">配置 ≠ 已连通，必须真实探活；密钥仅存掩码</span></div></div>
+        <form id="connForm" class="conn-form">
+          <select id="connKind" class="inp"><option value="tsg">TarsSecureGuard 网关</option><option value="workbuddy">WorkBuddy (MCP/SSE/REST 可配置)</option><option value="lobehub">LobeHub / LobeChat (OpenAI 兼容)</option><option value="openai">通用 OpenAI 兼容</option><option value="mcp-stdio">MCP stdio（预留）</option><option value="mcp-http">MCP HTTP（预留）</option></select>
+          <input id="connName" class="inp" placeholder="连接器名称"><input id="connUrl" class="inp" placeholder="https://… 或 http://127.0.0.1:18889">
+          <input id="connKey" class="inp" type="password" placeholder="API Key（仅显示掩码，不落盘明文）" autocomplete="off">
+          <button class="btn btn-primary" type="submit">保存配置</button>
+        </form>
+        <div id="connectorList" class="list"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<nav class="bottom-nav" aria-label="移动端导航">
+  <button data-view="doc" class="active"><span>▤</span>文档</button>
+  <button data-view="map"><span>⌘</span>导图</button>
+  <button data-view="timeline"><span>◷</span>时间轴</button>
+  <button data-view="chat"><span>◌</span>群聊</button>
+  <button data-view="system"><span>▦</span>系统</button>
+  <button data-view="people"><span>◎</span>智能体</button>
+</nav>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>
