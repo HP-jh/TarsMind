@@ -169,6 +169,72 @@ func (s *Server) mcpNodeTool(ctx context.Context, ident Identity, name string, a
 			return fail(err)
 		}
 		return out, false
+	case "tarsmind_map_test":
+		rep, err := s.TestProjectMap(pid)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(rep), !rep.OK
+	case "tarsmind_map_snapshots":
+		metas, err := s.Store.ListMapSnapshots(pid)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "count": len(metas), "snapshots": metas}), false
+	case "tarsmind_map_snapshot":
+		snap, metas, err := s.Store.CreateMapSnapshot(pid, ident, argString(args, "name"), argString(args, "reason"), false)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "snapshot": snap.Meta(), "snapshots": metas}), false
+	case "tarsmind_map_rollback":
+		snapID := argString(args, "snapshotId")
+		if snapID == "" {
+			return fail(errors.New("snapshotId 必填"))
+		}
+		restoreDoc := argBoolDefault(args, "restoreDoc", true)
+		backup, restored, wsSnap, err := s.Store.RollbackMapSnapshot(pid, snapID, ident, restoreDoc)
+		if err != nil {
+			return fail(err)
+		}
+		nodeCount := 0
+		if cur, ok := s.Store.SnapshotWorkspace(pid); ok {
+			nodeCount = len(cur.Mindmap.Nodes)
+		}
+		return prettyJSON(map[string]interface{}{
+			"ok": true, "rolledBackTo": restored.Meta(), "backupSnapshot": backup.Meta(),
+			"rev": wsSnap["rev"], "mindmapVersion": wsSnap["mindmapVersion"], "docVersion": wsSnap["docVersion"], "nodeCount": nodeCount,
+		}), false
+	case "tarsmind_map_apply":
+		rawOps, ok := args["ops"]
+		if !ok || rawOps == nil {
+			return fail(errors.New("ops 必填，且必须是非空数组"))
+		}
+		raw, err := json.Marshal(rawOps)
+		if err != nil {
+			return fail(errors.New("ops 无法序列化: " + err.Error()))
+		}
+		var ops []MapOp
+		if err := json.Unmarshal(raw, &ops); err != nil {
+			return fail(errors.New("ops 格式错误: " + err.Error()))
+		}
+		res, err := s.Store.ApplyMapOps(pid, ident, 0, ops, argString(args, "summary"), argString(args, "snapshotName"))
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(res), false
+	case "tarsmind_map_optimize":
+		optCtx, cancel := context.WithTimeout(ctx, 240*time.Second)
+		defer cancel()
+		req := MapOptimizeRequest{AgentID: argString(args, "agentId"), Instruction: argString(args, "instruction")}
+		if v, ok := args["autoRollback"].(bool); ok {
+			req.AutoRollback = &v
+		}
+		res, err := s.RunMapOptimize(optCtx, ident, pid, req)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(res), !res.OK
 	case "tarsmind_tools_catalog":
 		return "", false
 	default:

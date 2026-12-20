@@ -14,6 +14,7 @@ import (
 type ctxKey string
 
 const delegateDepthKey ctxKey = "tm_delegate_depth"
+const optimizeRoundsKey ctxKey = "tm_optimize_rounds"
 
 type AgentRunResult struct {
 	AgentID   string                   `json:"agentId"`
@@ -192,6 +193,9 @@ func (s *Server) runAgentSpec(ctx context.Context, ident Identity, a PlatformAge
 	result := &AgentRunResult{AgentID: a.ID, SessionID: sessionID}
 	var final string
 	maxRounds := 6
+	if n, _ := ctx.Value(optimizeRoundsKey).(int); n > maxRounds {
+		maxRounds = n
+	}
 	for round := 0; round < maxRounds; round++ {
 		reply, err := callModel(ctx, p, key, model, msgs, toolSpecs)
 		if err != nil {

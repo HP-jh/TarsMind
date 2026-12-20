@@ -22,6 +22,8 @@
 
 v0.4.0 新增可选富化字段（全部 `omitempty`，向后兼容 v0.3.x）：`agentId/providerId/context/sources[]/url/fetchMode/tools[]/serverId/tool/args{}/config{}/lastRunId/lastRunAt`；RunRecord 新增 `agentId/sessionId/tool/tools[]/steps[]/error`。
 
+v0.5.0 工作区状态新增可选 `mapSnapshots[]`（仅服务端项目 JSON 持久化，不写入 `.tmind` 导出）：每项为 `MapSnapshot{id,name,reason,by,at,auto,nodeCount,rev,mindmapVersion,docVersion,mindmap,doc}`，单项目最多 30 个、滚动淘汰最旧。新增时间轴事件类型 `optimize` / `rollback`；节点通过 `ApplyMapOps` 可批量更新 `parentId/type/title/prompt/status/layer/x/y/z/agentId/providerId/runtime/skill/context/url/fetchMode/serverId/tool/systemId/output/groupId/selected/tools/sources/options/args/config`，`connect_nodes` 产生的非父子引用边同样存放在 `mindmap.edges`（`from/to/label`），UI 以虚线展示。
+
 ## 安全边界（`Unpack` 强制）
 
 - 路径穿越：拒绝绝对路径、盘符、反斜杠、`..` 段、空名与 NUL。

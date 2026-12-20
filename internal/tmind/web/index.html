@@ -193,6 +193,10 @@
                 <option value="failed">失败</option>
               </select>
               <span class="tool-sep"></span>
+              <button class="btn btn-sm map-ai-btn" id="btnMapTest" title="测试导图：结构、智能体/工具绑定、URL、布局，给出评分与修复建议">🧪 测试</button>
+              <button class="btn btn-sm map-ai-btn" id="btnMapOptimize" title="让智能体基于导图自主优化，自动测试并在失败时回滚">✨ 自动优化</button>
+              <button class="btn btn-sm" id="btnMapSnapshots" title="导图快照与回滚（回滚前自动备份）">🕘 快照 <span class="snap-badge" id="mapSnapCount">0</span></button>
+              <span class="tool-sep"></span>
               <label class="slider-lbl">X<input type="range" id="mapRotate" min="-60" max="60" value="0" title="旋转 X 轴"></label>
               <label class="slider-lbl">Y<input type="range" id="mapRotY" min="-80" max="80" value="0" title="旋转 Y 轴"></label>
               <button class="btn btn-sm" id="btnMapZoomOut" title="缩小">−</button>
@@ -205,7 +209,14 @@
           <div class="map-wrap">
             <div class="map-stage" id="mapStage">
               <div class="map-world" id="mapWorld"></div>
-              <div class="map-hint">拖动节点 · 滚轮缩放 · 拖滑杆进入 3D · 点击节点在右侧配置智能体/工具/上下文</div>
+              <div class="map-hint">拖动节点 · 滚轮缩放 · 拖滑杆进入 3D · 点击节点配置智能体/工具 · 工具栏可测试 / 自动优化 / 快照回滚</div>
+            </div>
+            <div class="map-drawer hidden" id="mapDrawer" role="dialog" aria-label="导图优化面板">
+              <div class="map-drawer-head">
+                <div class="map-drawer-title-wrap"><b id="mapDrawerTitle">导图面板</b><span id="mapDrawerSub" class="map-drawer-sub"></span></div>
+                <button class="btn btn-sm map-drawer-close" id="btnMapDrawerClose" title="关闭面板">×</button>
+              </div>
+              <div class="map-drawer-body" id="mapDrawerBody"></div>
             </div>
           </div>
           <div class="map-legend" id="mapLayers"></div>

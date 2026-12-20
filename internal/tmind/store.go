@@ -92,6 +92,7 @@ type Workspace struct {
 	Connectors      []Connector          `json:"connectors"`
 	PersonaID       string               `json:"personaId"`
 	SystemNodes     []string             `json:"systemNodes,omitempty"`
+	MapSnapshots    []MapSnapshot        `json:"mapSnapshots,omitempty"`
 	CreatedAt       string               `json:"createdAt"`
 	UpdatedAt       string               `json:"updatedAt"`
 }
@@ -101,6 +102,10 @@ func (w *Workspace) Snapshot() map[string]interface{} {
 	mmv.Version = w.MindmapVersion
 	tl := w.Timeline
 	tl.Version = w.TimelineVersion
+	metas := make([]MapSnapshotMeta, 0, len(w.MapSnapshots))
+	for i := len(w.MapSnapshots) - 1; i >= 0; i-- {
+		metas = append(metas, w.MapSnapshots[i].Meta())
+	}
 	return map[string]interface{}{
 		"id": w.ID, "name": w.Name, "positioning": w.Positioning, "rev": w.Rev,
 		"doc": w.Doc, "docVersion": w.DocVersion,
@@ -109,6 +114,7 @@ func (w *Workspace) Snapshot() map[string]interface{} {
 		"runs": nonNilRuns(w.Runs), "groups": nonNilGroups(w.Groups), "messages": w.Messages,
 		"revisions": recentRevisions(w.Revisions, 60), "agents": nonNilAgents(w.Agents),
 		"connectors": w.Connectors, "personaId": w.PersonaID, "updatedAt": w.UpdatedAt,
+		"mapSnapshots": metas,
 	}
 }
 

@@ -163,7 +163,40 @@ func builtinToolDefs() []builtinToolDef {
 		{"tm.fetch_url", "抓取一个 http/https URL 的正文（HTML 自动清洗为纯文本）。", obj(map[string]interface{}{
 			"url": str("要抓取的 URL"), "raw": map[string]interface{}{"type": "boolean", "description": "true 时返回原始响应文本"},
 		}, "url")},
+		{"tm.map_test", "测试当前思维导图：检查结构、父子环、智能体/工具绑定、抓取 URL、引用来源、布局重叠等，返回评分与问题列表（error/warning/info）。", obj(map[string]interface{}{})},
+		{"tm.map_snapshots", "列出当前项目的导图快照（最新在前），用于回滚前查看可用快照 ID。", obj(map[string]interface{}{})},
+		{"tm.map_snapshot", "手动创建当前导图（含文档节点行）的快照，之后可回滚到此状态。", obj(map[string]interface{}{
+			"name": str("快照名称"), "reason": str("创建原因"),
+		})},
+		{"tm.map_rollback", "回滚导图到指定快照；回滚前会自动备份当前状态，可指定是否同时恢复文档。", obj(map[string]interface{}{
+			"snapshotId": str("目标快照 ID（可用 tm.map_snapshots 查看）"),
+			"restoreDoc": map[string]interface{}{"type": "boolean", "description": "是否同时恢复文档节点行，默认 true"},
+		}, "snapshotId")},
+		{"tm.map_apply", "批量、原子地更新导图。ops 数组中每条 op 是一个编辑动作：add_node（可带 ref 别名、parentId、type、title、prompt、context、sources、tools、x、y 等）、update_node/move_node（id + 要修改的字段）、delete_node（id，连同子树删除）、connect_nodes/disconnect_nodes（from、to、label）、update_meta（name/positioning）。未传字段保持原值。提交前自动创建变更前快照并完整校验，任何一步失败都不会修改导图；成功后自动同步文档节点行、写时间轴和群通知。", obj(map[string]interface{}{
+			"ops":          map[string]interface{}{"type": "array", "description": "导图操作数组，例如 [{\"op\":\"add_node\",\"parentId\":\"n1\",\"type\":\"context\",\"title\":\"参考上下文\",\"sources\":[\"doc\",\"n2\"]},{\"op\":\"update_node\",\"id\":\"n15\",\"url\":\"https://example.com\"}]", "items": map[string]interface{}{"type": "object"}},
+			"summary":      str("本次变更的简短说明"),
+			"snapshotName": str("可选：变更前快照的名称"),
+		}, "ops")},
 	}
+}
+
+func argBoolDefault(args map[string]interface{}, key string, def bool) bool {
+	if args == nil {
+		return def
+	}
+	v, ok := args[key].(bool)
+	if !ok {
+		return def
+	}
+	return v
+}
+
+func mustJSONString(v interface{}) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("{\"error\":%q}", err.Error())
+	}
+	return string(b)
 }
 
 func builtinToolAllowed(a PlatformAgent, name string) bool {
@@ -381,6 +414,66 @@ func (s *Server) execBuiltinTool(ctx context.Context, ident Identity, projectID,
 			limit = 4000
 		}
 		return truncateRunes(ws.Doc, limit), nil
+	case "tm.map_test":
+		rep, err := s.TestProjectMap(pid)
+		if err != nil {
+			return "", err
+		}
+		return mustJSONString(rep), nil
+	case "tm.map_snapshots":
+		metas, err := s.Store.ListMapSnapshots(pid)
+		if err != nil {
+			return "", err
+		}
+		return mustJSONString(map[string]interface{}{"ok": true, "snapshots": metas, "count": len(metas)}), nil
+	case "tm.map_snapshot":
+		name := argString(args, "name")
+		reason := argString(args, "reason")
+		snap, metas, err := s.Store.CreateMapSnapshot(pid, ident, name, reason, false)
+		if err != nil {
+			return "", err
+		}
+		return mustJSONString(map[string]interface{}{"ok": true, "snapshot": snap.Meta(), "snapshots": metas}), nil
+	case "tm.map_rollback":
+		snapID := argString(args, "snapshotId")
+		if snapID == "" {
+			return "", errors.New("snapshotId 必填")
+		}
+		restoreDoc := argBoolDefault(args, "restoreDoc", true)
+		backup, restored, wsSnap, err := s.Store.RollbackMapSnapshot(pid, snapID, ident, restoreDoc)
+		if err != nil {
+			return "", err
+		}
+		nodeCount := 0
+		if cur, ok := s.Store.SnapshotWorkspace(pid); ok {
+			nodeCount = len(cur.Mindmap.Nodes)
+		}
+		return mustJSONString(map[string]interface{}{
+			"ok": true, "rolledBackTo": restored.Meta(), "backupSnapshot": backup.Meta(),
+			"rev": wsSnap["rev"], "mindmapVersion": wsSnap["mindmapVersion"], "docVersion": wsSnap["docVersion"],
+			"nodeCount": nodeCount,
+		}), nil
+	case "tm.map_apply":
+		rawOps, ok := args["ops"]
+		if !ok || rawOps == nil {
+			return "", errors.New("ops 必填，且必须是非空数组")
+		}
+		b, err := json.Marshal(rawOps)
+		if err != nil {
+			return "", errors.New("ops 参数无法序列化: " + err.Error())
+		}
+		var ops []MapOp
+		if err := json.Unmarshal(b, &ops); err != nil {
+			return "", errors.New("ops 参数格式错误（应为操作对象数组）: " + err.Error())
+		}
+		if len(ops) == 0 {
+			return "", errors.New("ops 不能为空数组")
+		}
+		res, err := s.Store.ApplyMapOps(pid, ident, 0, ops, argString(args, "summary"), argString(args, "snapshotName"))
+		if err != nil {
+			return "", err
+		}
+		return mustJSONString(res), nil
 	default:
 		return "", errors.New("未知内置工具: " + name)
 	}

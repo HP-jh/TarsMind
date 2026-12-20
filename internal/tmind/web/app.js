@@ -3,7 +3,8 @@
 const S = { token: '', mode: 'standalone', identity: null, projects: [], ws: null, pid: '', view: 'doc', editorMode: 'edit',
   selectedNode: '', selectedGroup: '', zoom: 0.85, panX: 0, panY: 0, mapFitted: false, rotX: 0, rotY: 0, catalog: [], personas: [], templates: [],
   dirty: false, saveTimer: null, docSideTimer: null, saveInFlight: false, isComposing: false, renderedDoc: null, sse: null,
-  nodeTypes: [], platformAgents: [], mcpServers: [], mapFilter: 'all', mapStatusFilter: '', inspectorDirty: false };
+  nodeTypes: [], platformAgents: [], mcpServers: [], mapFilter: 'all', mapStatusFilter: '', inspectorDirty: false,
+  mapDrawerMode: '', mapOptimizing: false, mapLastReport: null, mapLastOptimize: null, optAgentId: '' };
 
 const NODE_TYPES_FALLBACK = [
   { id: 'keypoint', label: '要点', icon: '◆', hint: '普通要点、说明或占位节点' },
@@ -25,7 +26,12 @@ const BUILTIN_TOOLS = [
   { name: 'tm.context', label: '上下文构建', desc: '项目文档 + 引用节点 + 来源' },
   { name: 'tm.list_nodes', label: '节点列表', desc: '读取导图节点摘要' },
   { name: 'tm.doc.read', label: '文档读取', desc: '读取当前项目文档' },
-  { name: 'tm.fetch_url', label: '网页抓取', desc: '抓取 URL 正文' }
+  { name: 'tm.fetch_url', label: '网页抓取', desc: '抓取 URL 正文' },
+  { name: 'tm.map_test', label: '导图测试', desc: '校验结构/绑定/布局，返回评分与问题列表' },
+  { name: 'tm.map_snapshot', label: '创建快照', desc: '保存导图与文档节点行，供后续回滚' },
+  { name: 'tm.map_snapshots', label: '快照列表', desc: '查看可回滚的导图快照' },
+  { name: 'tm.map_rollback', label: '快照回滚', desc: '回滚到指定快照（回滚前自动备份）' },
+  { name: 'tm.map_apply', label: '批量改图', desc: '原子增删改节点/连线，自动快照+校验+同步文档' }
 ];
 const STATUS_LABEL = { pending: '待处理', running: '运行中', waiting: '等待中', done: '已完成', blocked: '受阻', failed: '失败' };
 function nodeTypes() { return (S.nodeTypes && S.nodeTypes.length) ? S.nodeTypes : NODE_TYPES_FALLBACK; }
@@ -108,6 +114,8 @@ async function refreshProjects() {
 async function selectProject(id) {
   clearTimeout(S.saveTimer); clearTimeout(S.docSideTimer);
   S.pid = id; S.selectedNode = ''; S.selectedGroup = ''; S.mapFitted = false;
+  S.mapDrawerMode = ''; S.mapOptimizing = false; S.mapLastReport = null; S.mapLastOptimize = null;
+  if ($('mapDrawer')) $('mapDrawer').classList.add('hidden');
   S.dirty = false; S.saveInFlight = false; S.isComposing = false; S.renderedDoc = null;
   const d = await api('/api/projects/' + id);
   S.ws = d.snapshot;
@@ -121,7 +129,7 @@ function connectSSE() {
   if (!S.pid) return;
   const es = new EventSource('/api/projects/' + encodeURIComponent(S.pid) + '/events');
   S.sse = es;
-  ['doc', 'mindmap', 'timeline', 'node', 'run', 'group', 'agent', 'connector'].forEach(t => es.addEventListener(t, () => { if (!S.dirty) silentReload(); }));
+  ['doc', 'mindmap', 'timeline', 'node', 'run', 'group', 'agent', 'connector', 'snapshot'].forEach(t => es.addEventListener(t, () => { if (!S.dirty) silentReload(); }));
   es.addEventListener('message', ev => {
     try {
       const d = JSON.parse(ev.data).data;
@@ -132,12 +140,12 @@ function connectSSE() {
 let reloadTimer = null;
 function silentReload() {
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(async () => { if (!S.pid) return; try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); } catch (_) {} }, 180);
+  reloadTimer = setTimeout(async () => { if (!S.pid) return; try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); refreshProjects().catch(() => {}); } catch (_) {} }, 180);
 }
 async function reloadNow() {
   clearTimeout(reloadTimer);
   if (!S.pid) return;
-  try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); } catch (_) {}
+  try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); await refreshProjects(); } catch (_) {}
 }
 
 /* ---------------- nav ---------------- */
@@ -773,21 +781,35 @@ function renderMap() {
   const filterStatus = S.mapStatusFilter || '';
   const visible = allNodes.filter(n => (filterType === 'all' || (n.type || 'keypoint') === filterType) && (!filterStatus || (n.status || 'pending') === filterStatus));
   const visIds = {}; visible.forEach(n => { visIds[n.id] = true; });
-  const edgeLabels = {};
-  (S.ws.mindmap.edges || []).forEach(e => { if (e.to && e.label) edgeLabels[(e.from || '') + '→' + e.to] = e.label; });
-  // 图谱连线 + 关系标签
+  // 图谱连线 + 关系标签：既画父子树边，也画 connect_nodes 产生的跨节点引用边。
+  const edges = [];
+  const edgeSeen = {};
+  (S.ws.mindmap.edges || []).forEach(e => {
+    if (!e || !e.to || !byId[e.to]) return;
+    if (e.from && !byId[e.from]) return;
+    const k = (e.from || '') + '→' + e.to;
+    if (edgeSeen[k]) return;
+    edgeSeen[k] = true; edges.push(e);
+  });
   visible.forEach(n => {
-    const p = byId[n.parentId]; if (!p || !visIds[p.id]) return;
-    const px = Number(p.x) || 0, py = Number(p.y) || 0, pz = (Number(p.layer) || 0) * 60 + (Number(p.z) || 0);
-    const dx = (Number(n.x) || 0) - px, dy = (Number(n.y) || 0) - py;
+    if (n.parentId && byId[n.parentId]) {
+      const k = n.parentId + '→' + n.id;
+      if (!edgeSeen[k]) { edgeSeen[k] = true; edges.push({ from: n.parentId, to: n.id, label: '' }); }
+    }
+  });
+  edges.forEach(e => {
+    if (!e.from || !visIds[e.from] || !visIds[e.to]) return;
+    const a = byId[e.from], b = byId[e.to];
+    const px = Number(a.x) || 0, py = Number(a.y) || 0, pz = (Number(a.layer) || 0) * 60 + (Number(a.z) || 0);
+    const dx = (Number(b.x) || 0) - px, dy = (Number(b.y) || 0) - py;
     const len = Math.max(14, Math.hypot(dx, dy));
-    const edge = ce('div', 'map-edge');
+    const cross = b.parentId !== a.id;
+    const edge = ce('div', 'map-edge' + (cross ? ' map-edge-cross' : ''));
     edge.style.width = len.toFixed(1) + 'px';
     edge.style.transform = 'translate3d(' + px + 'px,' + py + 'px,' + pz + 'px) rotateZ(' + (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(2) + 'deg)';
     world.appendChild(edge);
-    const label = edgeLabels[(p.id || '') + '→' + n.id];
-    if (label) {
-      const ld = ce('div', 'map-edge-label', label);
+    if (e.label) {
+      const ld = ce('div', 'map-edge-label' + (cross ? ' cross' : ''), e.label);
       ld.style.transform = 'translate3d(' + ((px + dx / 2).toFixed(1)) + 'px,' + ((py + dy / 2).toFixed(1)) + 'px,' + pz + 'px) translate(-50%,-50%)';
       world.appendChild(ld);
     }
@@ -825,6 +847,7 @@ function renderMap() {
     world.appendChild(el);
   });
   applyMapTransform();
+  if ($('mapSnapCount')) $('mapSnapCount').textContent = String(((S.ws.mapSnapshots || []).length));
   // 类型过滤图例（含数量）
   const leg = $('mapLayers'); clear(leg);
   const counts = {}; allNodes.forEach(n => { const k = n.type || 'keypoint'; counts[k] = (counts[k] || 0) + 1; });
@@ -1125,6 +1148,8 @@ function renderInspector() {
 
 /* ---------------- timeline ---------------- */
 function tlEvents() { return ((S.ws.timeline || {}).events || []).slice().sort((a, b) => a.order - b.order); }
+const TL_KIND_LABEL = { milestone: '里程碑', run: '运行', message: '消息', heartbeat: '心跳', 'agent-echo': '智能体回显', fetch: '抓取', tool: '工具', context: '上下文', optimize: '导图优化', rollback: '快照回滚' };
+function timelineKindLabel(k) { return TL_KIND_LABEL[k] || k; }
 function renderTimeline() {
   if (!S.ws) return;
   const list = $('tlList'); clear(list); const evs = tlEvents();
@@ -1138,7 +1163,7 @@ function renderTimeline() {
     const msLabel = ce('label', '', ''); const ms = ce('input'); ms.type = 'checkbox'; ms.checked = !!ev.milestone; msLabel.appendChild(ms); msLabel.appendChild(document.createTextNode(' 里程碑'));
     ms.addEventListener('change', async () => { try { await api('/api/projects/' + S.pid + '/timeline/' + ev.id, 'PATCH', { milestone: ms.checked }); await silentReload(); } catch (e) { toast(e.message); } });
     const at = ce('input', 'inp'); at.style.cssText = 'min-height:30px;width:170px;font-size:12px'; at.value = ev.at || ''; at.placeholder = '时间点 ISO/自定义'; at.addEventListener('change', async () => { try { await api('/api/projects/' + S.pid + '/timeline/' + ev.id, 'PATCH', { at: at.value }); await silentReload(); } catch (e) { toast(e.message); } });
-    meta.appendChild(msLabel); meta.appendChild(at); meta.appendChild(ce('span', '', ev.kind + (ev.nodeId ? ' · ' + ev.nodeId : '') + ' · #' + ev.order));
+    meta.appendChild(msLabel); meta.appendChild(at); meta.appendChild(ce('span', '', timelineKindLabel(ev.kind) + (ev.nodeId ? ' · ' + ev.nodeId : '') + ' · #' + ev.order));
     main.appendChild(meta); row.appendChild(main); list.appendChild(row);
     row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', ev.id); row.classList.add('dragging'); });
     row.addEventListener('dragend', () => row.classList.remove('dragging'));
@@ -1407,6 +1432,11 @@ function wire() {
       toast('已新增' + meta.label + '节点 ' + r.node.id + '，可在右侧配置');
     } catch (e) { toast('新增节点失败：' + e.message); }
   });
+  // v0.5.0 导图测试 / 自动优化 / 快照回滚
+  if ($('btnMapTest')) $('btnMapTest').addEventListener('click', showMapTest);
+  if ($('btnMapOptimize')) $('btnMapOptimize').addEventListener('click', showMapOptimize);
+  if ($('btnMapSnapshots')) $('btnMapSnapshots').addEventListener('click', showSnapshots);
+  if ($('btnMapDrawerClose')) $('btnMapDrawerClose').addEventListener('click', closeMapDrawer);
   // timeline
   $('btnAddHeartbeat').addEventListener('click', async () => { try { await api('/api/projects/' + S.pid + '/heartbeat', 'POST', { kind: 'heartbeat', title: '手动心跳：' + (S.selectedNode || '项目') + ' 状态同步', nodeId: S.selectedNode || '' }); await silentReload(); toast('心跳事件已写入时间轴'); } catch (e) { toast(e.message); } });
   $('btnTl3d').addEventListener('click', () => $('tl3d').classList.toggle('hidden'));
@@ -1428,6 +1458,314 @@ function wire() {
     try { await api('/api/projects/' + S.pid + '/connectors', 'POST', { kind: $('connKind').value, name: $('connName').value, baseUrl: $('connUrl').value, apiKey: $('connKey').value }); $('connKey').value = ''; toast('配置已保存（status=configured，尚未探活）'); await silentReload(); } catch (err) { toast(err.message); }
   });
 }
+
+/* ============ v0.5.0 导图测试 / 智能体自动优化 / 快照回滚 ============ */
+const MAP_OPT_DEFAULT_INSTRUCTION = '修复测试报告中的错误与警告，结合项目定位优化节点类型、提示词与参考上下文，补全引用来源、智能体/工具绑定，并调整坐标避免节点重叠；完成后运行导图测试自检，如仍有无法修复的错误则回滚。';
+
+function openMapDrawer(mode, title) {
+  S.mapDrawerMode = mode;
+  const dr = $('mapDrawer'); if (!dr) return;
+  dr.classList.remove('hidden');
+  $('mapDrawerTitle').textContent = title;
+  $('mapDrawerSub').textContent = '';
+  clear($('mapDrawerBody'));
+}
+function closeMapDrawer() {
+  S.mapDrawerMode = '';
+  if ($('mapDrawer')) $('mapDrawer').classList.add('hidden');
+}
+function mapScoreTone(rep) {
+  if (!rep) return 'ok';
+  if (!rep.ok) return 'bad';
+  return rep.warnings > 0 ? 'warn' : 'ok';
+}
+function fmtStamp(at) { return String(at || '').replace('T', ' ').slice(0, 19); }
+
+async function showMapTest() {
+  if (!S.ws) return;
+  openMapDrawer('test', '导图测试');
+  $('mapDrawerSub').textContent = '结构 · 父子环 · 层级/布局 · 智能体与模型绑定 · 工具白名单 · 抓取 URL · 引用来源';
+  const body = $('mapDrawerBody');
+  body.appendChild(ce('div', 'opt-loading', '正在检查导图…'));
+  try {
+    const r = await api('/api/projects/' + S.pid + '/map/test', 'POST', {});
+    S.mapLastReport = r.report || null;
+    if (S.mapDrawerMode === 'test') renderMapTestReport(r.report);
+  } catch (e) {
+    if (S.mapDrawerMode === 'test') { clear(body); body.appendChild(ce('div', 'opt-error-box', '测试失败：' + e.message)); }
+  }
+}
+function renderMapTestReport(rep) {
+  if (!rep) return;
+  const body = $('mapDrawerBody'); clear(body);
+  const tone = mapScoreTone(rep);
+  const head = ce('div', 'opt-result-head ' + tone);
+  const ring = ce('div', 'map-score-ring ' + tone);
+  ring.appendChild(ce('b', '', String(rep.score)));
+  ring.appendChild(ce('small', '', '/100'));
+  head.appendChild(ring);
+  const htxt = ce('div', 'opt-result-txt');
+  const verdict = rep.ok ? (rep.warnings > 0 ? '测试通过 · 有警告' : '测试通过') : '测试未通过';
+  htxt.appendChild(ce('div', 'opt-result-title', verdict));
+  htxt.appendChild(ce('div', 'opt-result-line', (rep.nodes || 0) + ' 节点 · ' + (rep.edges || 0) + ' 连线 · ' + (rep.errors || 0) + ' 错误 · ' + (rep.warnings || 0) + ' 警告'));
+  htxt.appendChild(ce('div', 'opt-result-sub', fmtStamp(rep.testedAt)));
+  head.appendChild(htxt); body.appendChild(head);
+  const acts = ce('div', 'opt-actions');
+  const b1 = ce('button', 'btn btn-sm', '↻ 重新测试'); b1.addEventListener('click', showMapTest);
+  const b2 = ce('button', 'btn btn-sm btn-primary', '✨ 自动优化'); b2.addEventListener('click', showMapOptimize);
+  acts.appendChild(b1); acts.appendChild(b2); body.appendChild(acts);
+  const issues = rep.issues || [];
+  if (!issues.length) { body.appendChild(ce('div', 'opt-empty', '没有发现问题，导图结构与绑定都很干净。')); return; }
+  const title = ce('div', 'drawer-section-title', '问题清单（' + issues.length + '）');
+  body.appendChild(title);
+  const SEV = { error: ['错误', 'bad'], warning: ['警告', 'warn'], info: ['提示', 'info'] };
+  issues.forEach(it => {
+    const meta = SEV[it.severity] || [it.severity || '提示', 'info'];
+    const row = ce('div', 'map-issue ' + meta[1]);
+    const top = ce('div', 'map-issue-top');
+    top.appendChild(ce('span', 'issue-sev ' + meta[1], meta[0]));
+    if (it.nodeId) {
+      const nj = ce('button', 'issue-node', '#' + it.nodeId);
+      nj.type = 'button'; nj.title = '点击选中该节点';
+      nj.addEventListener('click', () => {
+        if (!(S.ws.mindmap.nodes || []).some(n => n.id === it.nodeId)) return;
+        S.selectedNode = it.nodeId; S.inspectorDirty = false; renderMap(); renderInspector(); toast('已选中节点 ' + it.nodeId);
+      });
+      top.appendChild(nj);
+    }
+    top.appendChild(ce('code', 'issue-code', it.code || ''));
+    row.appendChild(top);
+    row.appendChild(ce('div', 'map-issue-msg', it.message || ''));
+    body.appendChild(row);
+  });
+}
+
+function showMapOptimize() {
+  if (!S.ws) return;
+  if (S.mapOptimizing) { toast('自动优化正在进行中，请等待完成'); return; }
+  openMapDrawer('optimize', '智能体自动优化');
+  $('mapDrawerSub').textContent = '优化前测试 → 自动快照 → 智能体改图 → 自检 → 失败回滚';
+  const body = $('mapDrawerBody');
+  body.appendChild(ce('div', 'opt-loading', '加载平台智能体…'));
+  loadMapMeta().then(() => { if (S.mapDrawerMode === 'optimize') renderOptimizeForm(); });
+}
+function renderOptimizeForm() {
+  if (S.mapDrawerMode !== 'optimize') return;
+  const body = $('mapDrawerBody'); clear(body);
+  const agents = S.platformAgents || [];
+  if (!agents.length) {
+    const empty = ce('div', 'opt-empty');
+    empty.appendChild(ce('div', 'opt-empty-t', '平台还没有可用的智能体'));
+    empty.appendChild(ce('div', 'opt-empty-sub', '自动优化由真实模型驱动：需要先在智能体工作台配置模型 API Key 并创建智能体；不会用模拟结果冒充。'));
+    const go = ce('a', 'btn btn-sm btn-primary', '去智能体工作台配置 →'); go.href = '/agent.html'; go.target = '_blank'; go.rel = 'noopener';
+    empty.appendChild(go);
+    const refresh = ce('button', 'btn btn-sm', '刷新智能体列表');
+    refresh.addEventListener('click', () => { loadMapMeta().then(renderOptimizeForm); });
+    empty.appendChild(refresh);
+    body.appendChild(empty);
+    body.appendChild(ce('div', 'snap-note', '也可以在命令行执行：tarsmind optimize --project ' + S.pid + ' --agent <id>'));
+    return;
+  }
+  let selected = S.optAgentId && agents.some(a => a.id === S.optAgentId) ? S.optAgentId : ((agents.find(a => a.providerId) || agents[0]).id);
+  const f1 = ce('label', 'opt-field');
+  f1.appendChild(ce('span', 'opt-label', '优化智能体'));
+  const sel = ce('select', 'inp'); sel.id = 'optAgentSel';
+  agents.forEach(a => { const o = ce('option', '', a.name + ' · ' + (a.role || 'agent') + ' · ' + (a.providerId ? '已绑定模型' : '未配置模型')); o.value = a.id; if (a.id === selected) o.selected = true; sel.appendChild(o); });
+  sel.addEventListener('change', () => { S.optAgentId = sel.value; });
+  f1.appendChild(sel); body.appendChild(f1);
+  const f2 = ce('label', 'opt-field');
+  f2.appendChild(ce('span', 'opt-label', '优化要求（可选）'));
+  const ta = ce('textarea', 'inp'); ta.id = 'optInstruction'; ta.value = MAP_OPT_DEFAULT_INSTRUCTION; ta.rows = 5; ta.style.minHeight = '104px';
+  f2.appendChild(ta); body.appendChild(f2);
+  const chk = ce('label', 'opt-check');
+  const cb = ce('input'); cb.type = 'checkbox'; cb.id = 'optAutoRollback'; cb.checked = true;
+  chk.appendChild(cb); chk.appendChild(ce('span', '', '优化后测试不通过时自动回滚到优化前快照'));
+  body.appendChild(chk);
+  const note = ce('div', 'snap-note', '流程：① 优化前测试并创建「自动优化前备份」快照；② 智能体通过 tm.map_test / tm.map_apply 等工具修改导图，每次改图前自动快照并完整校验；③ 优化后自动测试，若仍有错误则回滚到优化前快照；④ 时间轴与群消息记录结果。');
+  body.appendChild(note);
+  const btn = ce('button', 'btn btn-primary opt-run-btn', '✨ 开始自动优化'); btn.id = 'btnRunOptimize';
+  btn.addEventListener('click', runMapOptimize);
+  body.appendChild(btn);
+  if (S.mapLastOptimize) {
+    const last = ce('div', 'snap-note');
+    last.textContent = '上次结果：' + (S.mapLastOptimize.summary || (S.mapLastOptimize.ok ? '成功' : '未通过'));
+    body.appendChild(last);
+  }
+}
+async function runMapOptimize() {
+  if (S.mapOptimizing) return;
+  const agentId = $('optAgentSel') ? $('optAgentSel').value : '';
+  if (!agentId) { toast('请选择优化智能体'); return; }
+  S.optAgentId = agentId;
+  const instruction = $('optInstruction') ? $('optInstruction').value.trim() : '';
+  const autoRollback = $('optAutoRollback') ? $('optAutoRollback').checked : true;
+  S.mapOptimizing = true;
+  const body = $('mapDrawerBody'); clear(body);
+  const run = ce('div', 'opt-running');
+  run.appendChild(ce('div', 'opt-spinner'));
+  run.appendChild(ce('div', 'opt-running-t', '智能体正在分析并优化导图…'));
+  run.appendChild(ce('div', 'opt-running-sub', '每次改图都会自动生成快照并校验；完成后自动测试，不通过将回滚。你可以先在画布上看到实时变更。'));
+  body.appendChild(run);
+  if ($('btnMapOptimize')) $('btnMapOptimize').disabled = true;
+  try {
+    const r = await api('/api/projects/' + S.pid + '/map/optimize', 'POST', { agentId, instruction, autoRollback });
+    const res = r.result || {};
+    S.mapLastOptimize = res; S.mapLastReport = res.final || res.after || null;
+    S.mapOptimizing = false; if ($('btnMapOptimize')) $('btnMapOptimize').disabled = false;
+    await reloadNow();
+    const nodes = (S.ws && S.ws.mindmap && S.ws.mindmap.nodes) || [];
+    if (S.selectedNode && !nodes.some(n => n.id === S.selectedNode)) S.selectedNode = '';
+    fitMapView(); applyMapTransform(); renderMap();
+    if (S.mapDrawerMode === 'optimize') {
+      $('mapDrawerTitle').textContent = '自动优化结果';
+      const dur = res.durationMs || 0;
+      $('mapDrawerSub').textContent = (res.agentName || '智能体') + ' · ' + (dur < 1000 ? dur + 'ms' : (dur / 1000).toFixed(1) + 's');
+      renderOptimizeResult(res);
+    }
+    toast(res.summary || (res.ok ? '自动优化完成' : '自动优化未通过'));
+  } catch (e) {
+    S.mapOptimizing = false; if ($('btnMapOptimize')) $('btnMapOptimize').disabled = false;
+    if (S.mapDrawerMode === 'optimize') {
+      clear(body);
+      body.appendChild(ce('div', 'opt-error-box', '自动优化请求失败：' + e.message));
+      const back = ce('button', 'btn btn-sm', '返回优化配置'); back.addEventListener('click', showMapOptimize); body.appendChild(back);
+    }
+    toast('自动优化失败：' + e.message);
+  }
+}
+function renderOptimizeResult(res) {
+  const body = $('mapDrawerBody'); clear(body);
+  const finalRep = res.final || res.after || null;
+  const state = res.rolledBack ? 'warn' : (res.ok ? 'ok' : 'bad');
+  const title = res.rolledBack ? '测试未通过 · 已自动回滚' : (res.ok ? (res.changed ? '自动优化完成' : '分析完成 · 无变更') : '优化未通过');
+  const ico = res.rolledBack ? '↩' : (res.ok ? '✓' : '✕');
+  const head = ce('div', 'opt-result-head ' + state);
+  head.appendChild(ce('div', 'opt-result-ico ' + state, ico));
+  const htxt = ce('div', 'opt-result-txt');
+  htxt.appendChild(ce('div', 'opt-result-title', title));
+  htxt.appendChild(ce('div', 'opt-result-line', res.summary || ''));
+  head.appendChild(htxt); body.appendChild(head);
+  if (res.error) body.appendChild(ce('div', 'opt-error-box', res.error));
+  if (res.before || res.after || res.final) {
+    const strip = ce('div', 'opt-scores');
+    const addScore = (label, rep, tone) => {
+      if (!rep) return;
+      const box = ce('div', 'opt-score ' + tone);
+      box.appendChild(ce('span', 'opt-score-lbl', label));
+      const val = ce('div', 'opt-score-val'); val.appendChild(ce('b', '', String(rep.score))); val.appendChild(ce('small', '', '/100')); box.appendChild(val);
+      box.appendChild(ce('span', 'opt-score-sub', (rep.errors || 0) + ' 错 · ' + (rep.warnings || 0) + ' 警'));
+      strip.appendChild(box);
+    };
+    if (res.before) addScore('优化前', res.before, res.before.ok ? (res.before.warnings ? 'warn' : 'ok') : 'bad');
+    if (res.after) addScore(res.rolledBack ? '优化后（未通过）' : '优化后', res.after, res.after.ok ? 'ok' : 'bad');
+    if (res.rolledBack && res.final) addScore('回滚后', res.final, res.final.ok ? 'ok' : 'warn');
+    body.appendChild(strip);
+  }
+  const chips = ce('div', 'opt-chips');
+  if (res.agentName) chips.appendChild(ce('span', 'opt-chip', '✦ ' + res.agentName));
+  if (res.changed) chips.appendChild(ce('span', 'opt-chip', '已改图'));
+  if (res.rolledBack) chips.appendChild(ce('span', 'opt-chip warn', '↩ 已回滚'));
+  if (res.nodeCount != null) chips.appendChild(ce('span', 'opt-chip', '最终 ' + res.nodeCount + ' 节点'));
+  if (res.preSnapshotId) chips.appendChild(ce('span', 'opt-chip', '优化前快照 ' + res.preSnapshotId));
+  if (res.backupSnapshotId) chips.appendChild(ce('span', 'opt-chip', '回滚备份 ' + res.backupSnapshotId));
+  body.appendChild(chips);
+  if (res.reply) {
+    const rb = ce('div', 'opt-reply');
+    rb.appendChild(ce('div', 'drawer-section-title', '智能体总结'));
+    const txt = ce('div', 'opt-reply-text', res.reply); rb.appendChild(txt); body.appendChild(rb);
+  }
+  const steps = res.steps || [];
+  if (steps.length) {
+    const det = ce('details', 'opt-steps');
+    const sum = ce('summary', '', '执行步骤（' + steps.length + '）'); det.appendChild(sum);
+    steps.forEach((st, idx) => {
+      const row = ce('div', 'opt-step');
+      const isTool = st.type === 'tool';
+      const name = isTool ? (st.name || 'tool') : ('模型第 ' + (st.round || (idx + 1)) + ' 轮');
+      let detail = '';
+      if (isTool) detail = (st.ok ? '✓ ' : '✗ ') + snippet(st.output || '', 320);
+      else {
+        const calls = (st.toolCalls || []).map(c => (c.function && c.function.name) || '').filter(Boolean);
+        detail = (snippet(st.content || '', 160) + (calls.length ? (st.content ? ' → ' : '') + '调用 ' + calls.join(', ') : '')) || '（无文本）';
+      }
+      row.appendChild(ce('span', 'opt-step-ico', isTool ? (st.ok ? '⚒' : '✗') : '✦'));
+      const main = ce('div', 'opt-step-main');
+      main.appendChild(ce('div', 'opt-step-name', name));
+      main.appendChild(ce('div', 'opt-step-out', detail));
+      row.appendChild(main); det.appendChild(row);
+    });
+    body.appendChild(det);
+  }
+  const acts = ce('div', 'opt-actions');
+  const b1 = ce('button', 'btn btn-sm btn-primary', '↻ 再次优化'); b1.addEventListener('click', showMapOptimize);
+  const b2 = ce('button', 'btn btn-sm', '🕘 查看快照'); b2.addEventListener('click', showSnapshots);
+  const b3 = ce('button', 'btn btn-sm', '🧪 测试导图'); b3.addEventListener('click', showMapTest);
+  acts.appendChild(b1); acts.appendChild(b2); acts.appendChild(b3); body.appendChild(acts);
+}
+
+async function showSnapshots() {
+  if (!S.ws) return;
+  openMapDrawer('snapshots', '快照与回滚');
+  $('mapDrawerSub').textContent = '回滚前自动备份当前状态，回滚本身也可撤销';
+  await renderSnapshotDrawer();
+}
+async function renderSnapshotDrawer() {
+  if (S.mapDrawerMode !== 'snapshots') return;
+  const body = $('mapDrawerBody'); clear(body);
+  body.appendChild(ce('div', 'opt-loading', '读取快照中…'));
+  let snaps = [];
+  try {
+    const r = await api('/api/projects/' + S.pid + '/snapshots');
+    snaps = r.snapshots || [];
+    if (S.ws) S.ws.mapSnapshots = snaps;
+    if ($('mapSnapCount')) $('mapSnapCount').textContent = String(snaps.length);
+  } catch (e) {
+    clear(body); body.appendChild(ce('div', 'opt-error-box', '读取快照失败：' + e.message)); return;
+  }
+  if (S.mapDrawerMode !== 'snapshots') return;
+  clear(body);
+  const createRow = ce('div', 'snap-create');
+  const nameInp = ce('input', 'inp'); nameInp.id = 'newSnapName'; nameInp.placeholder = '快照名称（可选）';
+  const createBtn = ce('button', 'btn btn-sm btn-primary', '＋ 创建快照');
+  createBtn.addEventListener('click', async () => {
+    createBtn.disabled = true;
+    try {
+      const nm = nameInp.value.trim() || ('手动快照 · ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
+      const r = await api('/api/projects/' + S.pid + '/snapshots', 'POST', { name: nm, reason: '手动创建' });
+      toast('已创建快照「' + r.snapshot.name + '」');
+      await renderSnapshotDrawer();
+    } catch (e) { toast('创建快照失败：' + e.message); createBtn.disabled = false; }
+  });
+  createRow.appendChild(nameInp); createRow.appendChild(createBtn); body.appendChild(createRow);
+  body.appendChild(ce('div', 'snap-note', '共 ' + snaps.length + ' 个快照（最多保留 30 个，最新在前）。回滚会恢复导图与该快照时的文档节点行；回滚前会自动生成「回滚前自动备份」。'));
+  if (!snaps.length) { body.appendChild(ce('div', 'opt-empty', '还没有快照。可手动创建，或点击「自动优化」自动生成优化前备份。')); return; }
+  snaps.forEach(s => {
+    const card = ce('div', 'snap-card' + (s.auto ? ' auto' : ''));
+    const top = ce('div', 'snap-top');
+    top.appendChild(ce('b', 'snap-name', s.name || '快照'));
+    if (s.auto) top.appendChild(ce('span', 'snap-tag', '自动'));
+    top.appendChild(ce('span', 'snap-time', fmtStamp(s.at)));
+    card.appendChild(top);
+    if (s.reason) card.appendChild(ce('div', 'snap-reason', s.reason));
+    const bottom = ce('div', 'snap-bottom');
+    bottom.appendChild(ce('span', 'snap-meta', (s.nodeCount || 0) + ' 节点 · rev ' + (s.rev || '?') + (s.id ? ' · ' + s.id : '')));
+    const rb = ce('button', 'btn btn-sm btn-danger-soft', '回滚到此快照');
+    rb.addEventListener('click', async () => {
+      if (!confirm('回滚到「' + (s.name || '快照') + '」？\n将恢复该快照的导图与文档节点行，回滚前会自动保存当前状态为「回滚前自动备份」。')) return;
+      rb.disabled = true; rb.textContent = '回滚中…';
+      try {
+        const r = await api('/api/projects/' + S.pid + '/snapshots/' + s.id + '/rollback', 'POST', { restoreDoc: true });
+        S.inspectorDirty = false; S.selectedNode = '';
+        await reloadNow();
+        fitMapView(); applyMapTransform(); renderMap();
+        toast('已回滚到「' + r.rolledBackTo.name + '」，并自动备份了回滚前状态');
+        await renderSnapshotDrawer();
+      } catch (e) { toast('回滚失败：' + e.message); rb.disabled = false; rb.textContent = '回滚到此快照'; }
+    });
+    bottom.appendChild(rb); card.appendChild(bottom); body.appendChild(card);
+  });
+}
+
 function touchNone(res) { if (!res) return res; return res; }
 
 document.addEventListener('DOMContentLoaded', () => { wire(); boot(); });

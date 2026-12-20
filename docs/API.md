@@ -35,7 +35,13 @@
 | GET/POST | `/api/projects/{id}/groups/{gid}/messages` | 读 / guest+ | 消息历史 / 发消息（识别群命令） |
 | GET/POST | `/api/projects/{id}/agents` · DELETE `/agents/{aid}` | 读 / agent+ | 已部署智能体 / 一键部署 `{templateId}` / 移除 |
 | GET/POST | `/api/projects/{id}/connectors` · POST `/connectors/{cid}/probe` · DELETE | 读 / agent+ | 连接器（密钥仅掩码）/ 真实探活 / 删除 |
-| GET | `/api/projects/{id}/events` | 已认证（Cookie） | SSE：doc/mindmap/timeline/node/run/group/message/agent/connector，带 rev |
+| GET | `/api/projects/{id}/events` | 已认证（Cookie） | SSE：doc/mindmap/timeline/node/run/group/message/agent/connector/snapshot，带 rev |
+| GET/POST | `/api/projects/{id}/snapshots` | 读 / agent+ | v0.5.0：快照元数据列表（最新在前）/ 创建手动快照 `{name,reason}`；返回 `{ok,snapshot,snapshots}` |
+| GET | `/api/projects/{id}/snapshots/{sid}` | 已认证 | 读取完整快照（含导图与文档） |
+| POST | `/api/projects/{id}/snapshots/{sid}/rollback` | agent+ | 回滚到快照 `{restoreDoc?:true,reason?}`；回滚前自动生成「回滚前自动备份」，返回 `{ok,rolledBackTo,backupSnapshot,rev,mindmapVersion,docVersion}` |
+| POST | `/api/projects/{id}/map/test` | 已认证 | v0.5.0：导图测试，返回 `{ok,report:{score,errors,warnings,issues[],...}}` |
+| POST | `/api/projects/{id}/map/apply` | agent+ | v0.5.0：批量原子更新 `{baseRev?,ops[],summary?,snapshotName?}`；自动快照、校验失败不落地、同步文档节点行，返回 `{ok,result}` |
+| POST | `/api/projects/{id}/map/optimize` | agent+ | v0.5.0：智能体自动优化闭环 `{agentId?,instruction?,autoRollback?}`（最多 240s），返回 `{ok,result,error}`；关闭自动回滚传 `autoRollback:false` |
 
 ## 群命令格式（写入文档，权限校验后生效）
 
@@ -73,7 +79,7 @@
 - `/api/gateway/discover` 只做只读 `/health` 探测；密钥不写入日志、不在列表回显。
 
 
-## 智能体交互平台 API（v0.3.0）
+## 智能体交互平台 API（v0.3.0 起，v0.5.0 扩展）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -95,6 +101,6 @@
 | POST | `/api/chains/{id}/run` | 执行链路 `{input}` → `{ok, run}` |
 | GET/POST | `/api/gateway/binding` | 查看 / 保存 TSG 网关地址与密钥（密文落盘，仅回显 `keyMasked`） |
 | POST | `/api/gateway/binding/probe` | 带 `Authorization: Bearer` 与 `X-TSG-Key` 探活 `gatewayUrl/health` |
-| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call`。v0.4.0 工具：`tarsmind_node_types`、`tarsmind_nodes_list`、`tarsmind_node_get`、`tarsmind_node_create`、`tarsmind_node_patch`、`tarsmind_node_run`、`tarsmind_context`、`tarsmind_fetch_url`、`tarsmind_tools_catalog`；Shell 使用 `tarsmind tools/tool/nodes/node-run/agent-chat` 直调 |
+| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call`。共 20 个工具：基础/平台 5 个 + v0.4.0 的 `tarsmind_node_types`、`tarsmind_nodes_list`、`tarsmind_node_get`、`tarsmind_node_create`、`tarsmind_node_patch`、`tarsmind_node_run`、`tarsmind_context`、`tarsmind_fetch_url`、`tarsmind_tools_catalog` + v0.5.0 的 `tarsmind_map_test`、`tarsmind_map_snapshots`、`tarsmind_map_snapshot`、`tarsmind_map_rollback`、`tarsmind_map_apply`、`tarsmind_map_optimize`；Shell 使用 `tarsmind tools/tool/nodes/node-run/agent-chat/map-test/snapshots/rollback/optimize` 直调 |
 
 详细语义、安全设计与边界见 `docs/AGENT_PLATFORM.md`。

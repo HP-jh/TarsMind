@@ -35,6 +35,10 @@ func usage() {
   tarsmind nodes    --project ID
   tarsmind node-run --project ID --node ID
   tarsmind agent-chat <agentId> <prompt...> [--session ID]
+  tarsmind map-test  --project ID
+  tarsmind snapshots --project ID
+  tarsmind rollback  --project ID --snapshot ID [--no-doc]
+  tarsmind optimize  --project ID [--agent ID] [--instruction TEXT] [--no-auto-rollback]
   tarsmind version
 `)
 }
@@ -69,6 +73,14 @@ func main() {
 		os.Exit(cmdNodeRun(args))
 	case "agent-chat":
 		os.Exit(cmdAgentChat(args))
+	case "map-test":
+		os.Exit(cmdMapTest(args))
+	case "snapshots":
+		os.Exit(cmdSnapshots(args))
+	case "rollback":
+		os.Exit(cmdRollback(args))
+	case "optimize":
+		os.Exit(cmdOptimize(args))
 	case "help", "--help", "-h":
 		usage()
 	default:
@@ -274,13 +286,14 @@ func cmdServe(args []string) int {
 // ---------- Shell 直调：通过本机 TarsMind 的 MCP Server (/mcp) 执行工具 ----------
 
 type toolCLI struct {
-	server  string
-	data    string
-	token   string
-	session string
-	jsonStr string
-	kv      map[string]string
-	pos     []string
+	server      string
+	data        string
+	token       string
+	session     string
+	jsonStr     string
+	instruction string
+	kv          map[string]string
+	pos         []string
 }
 
 func defaultDataDir() string {
@@ -312,6 +325,14 @@ func parseToolCLI(args []string) (*toolCLI, error) {
 			o.token, err = next()
 		case "--session":
 			o.session, err = next()
+		case "--snapshot":
+			o.kv["snapshotId"], err = next()
+		case "--instruction":
+			o.instruction, err = next()
+		case "--no-auto-rollback":
+			o.kv["autoRollback"] = "false"
+		case "--no-doc":
+			o.kv["restoreDoc"] = "false"
 		case "--json":
 			o.jsonStr, err = next()
 		case "--project":
@@ -362,7 +383,7 @@ func cliRPC(o *toolCLI, method string, params interface{}) (string, bool, error)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+o.token)
-	resp, err := (&http.Client{Timeout: 190 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 255 * time.Second}).Do(req)
 	if err != nil {
 		return "", false, fmt.Errorf("连接 TarsMind 失败（%s）: %w", o.server, err)
 	}
@@ -531,6 +552,100 @@ func cmdAgentChat(args []string) int {
 		argsMap["sessionId"] = o.session
 	}
 	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_agent_chat", "arguments": argsMap})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdMapTest(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind map-test --project ID")
+		return 2
+	}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_map_test", "arguments": toolArgsFromCLI(o)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdSnapshots(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind snapshots --project ID")
+		return 2
+	}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_map_snapshots", "arguments": toolArgsFromCLI(o)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdRollback(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" || o.kv["snapshotId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind rollback --project ID --snapshot ID [--no-doc]")
+		return 2
+	}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_map_rollback", "arguments": toolArgsFromCLI(o)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdOptimize(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind optimize --project ID [--agent ID] [--instruction TEXT] [--no-auto-rollback]")
+		return 2
+	}
+	argsMap := toolArgsFromCLI(o)
+	if o.instruction != "" {
+		argsMap["instruction"] = o.instruction
+	} else if len(o.pos) > 0 {
+		argsMap["instruction"] = strings.Join(o.pos, " ")
+	}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_map_optimize", "arguments": argsMap})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

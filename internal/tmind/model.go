@@ -8,7 +8,7 @@ import (
 
 const (
 	AppName       = "TarsMind"
-	Version       = "0.4.0"
+	Version       = "0.5.0"
 	Positioning   = "跨客户端跨环境的智能体写作与交互编排软件"
 	FormatName    = "tarsmind"
 	FormatVersion = 1
@@ -176,6 +176,114 @@ type RunRecord struct {
 	Tools      []string                 `json:"tools,omitempty"`
 	Steps      []map[string]interface{} `json:"steps,omitempty"`
 	Error      string                   `json:"error,omitempty"`
+}
+
+// MapSnapshot 是导图（以及联动文档）的可回滚快照，用于手动备份、自动优化前保护与测试失败回滚。
+type MapSnapshot struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	Reason         string  `json:"reason,omitempty"`
+	By             string  `json:"by,omitempty"`
+	At             string  `json:"at"`
+	Auto           bool    `json:"auto,omitempty"`
+	NodeCount      int     `json:"nodeCount"`
+	Rev            int     `json:"rev,omitempty"`
+	MindmapVersion int     `json:"mindmapVersion,omitempty"`
+	DocVersion     int     `json:"docVersion,omitempty"`
+	Mindmap        Mindmap `json:"mindmap"`
+	Doc            string  `json:"doc,omitempty"`
+}
+
+type MapSnapshotMeta struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Reason         string `json:"reason,omitempty"`
+	By             string `json:"by,omitempty"`
+	At             string `json:"at"`
+	Auto           bool   `json:"auto,omitempty"`
+	NodeCount      int    `json:"nodeCount"`
+	Rev            int    `json:"rev,omitempty"`
+	MindmapVersion int    `json:"mindmapVersion,omitempty"`
+}
+
+func (s MapSnapshot) Meta() MapSnapshotMeta {
+	return MapSnapshotMeta{ID: s.ID, Name: s.Name, Reason: s.Reason, By: s.By, At: s.At, Auto: s.Auto, NodeCount: s.NodeCount, Rev: s.Rev, MindmapVersion: s.MindmapVersion}
+}
+
+// MapTestIssue 是导图测试报告中的一条问题。
+type MapTestIssue struct {
+	Severity string `json:"severity"` // error / warning / info
+	Code     string `json:"code"`
+	NodeID   string `json:"nodeId,omitempty"`
+	Message  string `json:"message"`
+}
+
+type MapTestReport struct {
+	OK       bool           `json:"ok"`
+	Score    int            `json:"score"`
+	Nodes    int            `json:"nodes"`
+	Edges    int            `json:"edges"`
+	Errors   int            `json:"errors"`
+	Warnings int            `json:"warnings"`
+	Infos    int            `json:"infos"`
+	Issues   []MapTestIssue `json:"issues"`
+	TestedAt string         `json:"testedAt"`
+	Summary  string         `json:"summary,omitempty"`
+}
+
+// MapOp 是智能体/自动优化对导图的一次原子操作；一批 ops 要么全部生效，要么全部不生效。
+type MapOp struct {
+	Op          string  `json:"op"` // add_node / update_node / delete_node / move_node / connect_nodes / disconnect_nodes / update_meta
+	ID          string  `json:"id,omitempty"`
+	Ref         string  `json:"ref,omitempty"` // 本批次内的别名，后续 op 可通过 ref 引用
+	From        string  `json:"from,omitempty"`
+	To          string  `json:"to,omitempty"`
+	Label       *string `json:"label,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	Positioning *string `json:"positioning,omitempty"`
+
+	ParentID *string  `json:"parentId,omitempty"`
+	Type     *string  `json:"type,omitempty"`
+	Title    *string  `json:"title,omitempty"`
+	Prompt   *string  `json:"prompt,omitempty"`
+	Status   *string  `json:"status,omitempty"`
+	Layer    *int     `json:"layer,omitempty"`
+	X        *float64 `json:"x,omitempty"`
+	Y        *float64 `json:"y,omitempty"`
+	Z        *float64 `json:"z,omitempty"`
+
+	AgentID    *string                 `json:"agentId,omitempty"`
+	ProviderID *string                 `json:"providerId,omitempty"`
+	Runtime    *string                 `json:"runtime,omitempty"`
+	Skill      *string                 `json:"skill,omitempty"`
+	Context    *string                 `json:"context,omitempty"`
+	URL        *string                 `json:"url,omitempty"`
+	FetchMode  *string                 `json:"fetchMode,omitempty"`
+	ServerID   *string                 `json:"serverId,omitempty"`
+	Tool       *string                 `json:"tool,omitempty"`
+	SystemID   *string                 `json:"systemId,omitempty"`
+	Output     *string                 `json:"output,omitempty"`
+	GroupID    *string                 `json:"groupId,omitempty"`
+	Selected   *string                 `json:"selected,omitempty"`
+	Tools      *[]string               `json:"tools,omitempty"`
+	Sources    *[]string               `json:"sources,omitempty"`
+	Options    *[]string               `json:"options,omitempty"`
+	Args       *map[string]interface{} `json:"args,omitempty"`
+	Config     *map[string]string      `json:"config,omitempty"`
+}
+
+type MapOpsResult struct {
+	OK             bool              `json:"ok"`
+	Applied        int               `json:"applied"`
+	Summary        string            `json:"summary"`
+	Changes        []string          `json:"changes"`
+	SnapshotID     string            `json:"snapshotId,omitempty"`
+	SnapshotName   string            `json:"snapshotName,omitempty"`
+	NodeIDs        map[string]string `json:"nodeIds,omitempty"`
+	RemovedIDs     []string          `json:"removedIds,omitempty"`
+	Rev            int               `json:"rev"`
+	MindmapVersion int               `json:"mindmapVersion"`
+	DocVersion     int               `json:"docVersion"`
 }
 
 type Manifest struct {

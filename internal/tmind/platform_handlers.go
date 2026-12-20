@@ -817,6 +817,27 @@ func builtinMCPTools() []map[string]interface{} {
 			"url": map[string]interface{}{"type": "string"}, "raw": map[string]interface{}{"type": "boolean"},
 		}, "url")},
 		{"name": "tarsmind_tools_catalog", "description": "列出可用于智能体/节点配置的工具：内置 tm.* 工具、已配置 MCP 服务器与工具、平台智能体", "inputSchema": obj(map[string]interface{}{})},
+		{"name": "tarsmind_map_test", "description": "测试导图：结构校验、父子环、层级/布局重叠、智能体与模型提供商绑定、工具白名单、抓取 URL、引用来源；返回评分与 error/warning/info 列表", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_map_snapshots", "description": "列出项目导图快照（最新在前），用于查看可回滚的优化前/手动备份", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_map_snapshot", "description": "创建手动导图快照（保存导图与文档节点行）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "name": map[string]interface{}{"type": "string"}, "reason": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_map_rollback", "description": "回滚导图到指定快照：回滚前自动备份当前状态；可选是否同时恢复文档", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "snapshotId": map[string]interface{}{"type": "string"}, "restoreDoc": map[string]interface{}{"type": "boolean"},
+		}, "projectId", "snapshotId")},
+		{"name": "tarsmind_map_apply", "description": "批量原子更新导图：ops 为 add_node/update_node/move_node/delete_node/connect_nodes/disconnect_nodes/update_meta 操作数组；自动创建变更前快照、完整校验、同步文档节点行，失败不落地", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+			"ops":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}, "description": "导图操作数组"},
+			"summary":   map[string]interface{}{"type": "string"}, "snapshotName": map[string]interface{}{"type": "string"},
+		}, "projectId", "ops")},
+		{"name": "tarsmind_map_optimize", "description": "自动优化导图闭环：优化前测试→自动快照→智能体调用导图工具修改→优化后测试→测试不通过可自动回滚；未指定 agentId 时自动选第一个已配置的智能体", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "agentId": map[string]interface{}{"type": "string"},
+			"instruction": map[string]interface{}{"type": "string"}, "autoRollback": map[string]interface{}{"type": "boolean"},
+		}, "projectId")},
 	}
 }
 
@@ -919,7 +940,8 @@ func (s *Server) handleMCPProtocol(w http.ResponseWriter, r *http.Request) {
 			}
 			b, _ := json.Marshal(run)
 			respond(mcpTextResult(string(b), !run.OK), "")
-		case "tarsmind_node_types", "tarsmind_nodes_list", "tarsmind_node_get", "tarsmind_node_create", "tarsmind_node_patch", "tarsmind_node_run", "tarsmind_context", "tarsmind_fetch_url", "tarsmind_tools_catalog":
+		case "tarsmind_node_types", "tarsmind_nodes_list", "tarsmind_node_get", "tarsmind_node_create", "tarsmind_node_patch", "tarsmind_node_run", "tarsmind_context", "tarsmind_fetch_url", "tarsmind_tools_catalog",
+			"tarsmind_map_test", "tarsmind_map_snapshots", "tarsmind_map_snapshot", "tarsmind_map_rollback", "tarsmind_map_apply", "tarsmind_map_optimize":
 			text, isErr := s.mcpNodeTool(r.Context(), ident, name, args)
 			respond(mcpTextResult(text, isErr), "")
 		default:
