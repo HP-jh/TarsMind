@@ -27,6 +27,7 @@ type toolBinding struct {
 	CallName string
 	Server   MCPServer
 	Tool     MCPTool
+	Builtin  string // 非空表示 TarsMind 内置工具（tm.context / tm.fetch_url / tm.list_nodes / tm.doc.read）
 }
 
 func sanitizeToolName(s string) string {
@@ -60,7 +61,7 @@ func toolAllowed(a PlatformAgent, srv MCPServer, tool MCPTool) bool {
 }
 
 // agentTools 构造本次对话可用的工具清单与绑定表。
-func (s *Server) agentTools(a PlatformAgent) ([]LLMTool, map[string]toolBinding) {
+func (s *Server) agentTools(a PlatformAgent, projectID string) ([]LLMTool, map[string]toolBinding) {
 	var specs []LLMTool
 	bindings := map[string]toolBinding{}
 	used := map[string]int{}
@@ -77,6 +78,23 @@ func (s *Server) agentTools(a PlatformAgent) ([]LLMTool, map[string]toolBinding)
 				"required": []string{"agentId", "prompt"},
 			},
 		}})
+	}
+	if projectID != "" {
+		for _, bt := range builtinToolDefs() {
+			if !builtinToolAllowed(a, bt.Name) {
+				continue
+			}
+			base := sanitizeToolName(bt.Name)
+			name := base
+			used[base]++
+			if used[base] > 1 {
+				name = sanitizeToolName(fmt.Sprintf("%s_%d", base, used[base]))
+			}
+			specs = append(specs, LLMTool{Type: "function", Function: LLMToolFunc{
+				Name: name, Description: bt.Description, Parameters: bt.Parameters,
+			}})
+			bindings[name] = toolBinding{CallName: name, Builtin: bt.Name}
+		}
 	}
 	st := s.Platform.Snapshot()
 	for _, srv := range st.Servers {
@@ -131,17 +149,26 @@ func (s *Server) runAgent(ctx context.Context, ident Identity, agentID, sessionI
 	if !ok {
 		return nil, errors.New("智能体不存在: " + agentID)
 	}
+	return s.runAgentSpec(ctx, ident, a, sessionID, prompt, "")
+}
+
+// runAgentSpec 是智能体执行的通用入口；projectID 非空时注入 tm.* 项目上下文/抓取/节点工具。
+func (s *Server) runAgentSpec(ctx context.Context, ident Identity, a PlatformAgent, sessionID, prompt, projectID string) (*AgentRunResult, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("prompt 不能为空")
 	}
 	if sessionID == "" {
 		sessionID = randID("sess", 8)
 	}
+	// 节点可覆盖模型提供商与模型名。
+	if a.ProviderID == "" {
+		return nil, errors.New("智能体未配置模型提供商")
+	}
 	p, key, model, err := s.resolveProviderAndKey(a.ProviderID, a.Model)
 	if err != nil {
 		return nil, err
 	}
-	toolSpecs, bindings := s.agentTools(a)
+	toolSpecs, bindings := s.agentTools(a, projectID)
 
 	// 取最近历史（不含工具中间消息）。
 	s.Platform.mu.Lock()
@@ -181,7 +208,7 @@ func (s *Server) runAgent(ctx context.Context, ident Identity, agentID, sessionI
 		})
 		msgs = append(msgs, LLMMessage{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls})
 		for _, tc := range reply.ToolCalls {
-			out, ok := s.execToolCall(ctx, ident, a, tc, bindings)
+			out, ok := s.execToolCall(ctx, ident, a, tc, bindings, projectID)
 			entry := map[string]interface{}{"type": "tool", "name": tc.Function.Name, "ok": ok, "output": snippetText(out, 600)}
 			result.Steps = append(result.Steps, entry)
 			content := out
@@ -221,7 +248,7 @@ func (s *Server) runAgent(ctx context.Context, ident Identity, agentID, sessionI
 	return result, nil
 }
 
-func (s *Server) execToolCall(ctx context.Context, ident Identity, a PlatformAgent, tc ToolCall, bindings map[string]toolBinding) (string, bool) {
+func (s *Server) execToolCall(ctx context.Context, ident Identity, a PlatformAgent, tc ToolCall, bindings map[string]toolBinding, projectID string) (string, bool) {
 	if tc.Function.Name == "agent_delegate" {
 		var in struct {
 			AgentID string `json:"agentId"`
@@ -237,8 +264,12 @@ func (s *Server) execToolCall(ctx context.Context, ident Identity, a PlatformAge
 		if depth >= 2 {
 			return "委托层级已达上限（2 层）", false
 		}
+		subAgent, ok := s.Platform.getAgent(in.AgentID)
+		if !ok {
+			return "委托失败: 智能体不存在: " + in.AgentID, false
+		}
 		subCtx := context.WithValue(ctx, delegateDepthKey, depth+1)
-		sub, err := s.runAgent(subCtx, ident, in.AgentID, "", in.Prompt)
+		sub, err := s.runAgentSpec(subCtx, ident, subAgent, "", in.Prompt, projectID)
 		if err != nil {
 			return "委托失败: " + err.Error(), false
 		}
@@ -253,6 +284,13 @@ func (s *Server) execToolCall(ctx context.Context, ident Identity, a PlatformAge
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 			return "工具参数 JSON 解析失败: " + err.Error(), false
 		}
+	}
+	if b.Builtin != "" {
+		out, err := s.execBuiltinTool(ctx, ident, projectID, b.Builtin, args)
+		if err != nil {
+			return out + "\n工具错误: " + err.Error(), false
+		}
+		return out, true
 	}
 	out, err := callMCPTool(ctx, b.Server, b.Tool.Name, args)
 	if err != nil {

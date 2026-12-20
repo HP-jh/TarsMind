@@ -18,7 +18,9 @@
 
 0 positioning 项目定位 · 1 prompt 提示词与任务 · 2 agent 智能体与客户端 · 3 collab 多智能体协作 · 4 review 复核与审计 · 5 choice 人工决策 · 6 summary 总结 · 7 module 模块沉淀 · 8 develop 后续开发
 
-节点类型：`keypoint/agent/collab/review/choice/note/system/...`；`system` 节点必须带 `systemId` 且出现在系统目录中。
+节点类型：`keypoint/prompt/context/fetch/agent/tool/run/config/collab/review/choice/output/module/system`（旧 `note` 等未知类型导入时在 UI 按要点展示）。`system` 节点必须带 `systemId` 且出现在系统目录中。
+
+v0.4.0 新增可选富化字段（全部 `omitempty`，向后兼容 v0.3.x）：`agentId/providerId/context/sources[]/url/fetchMode/tools[]/serverId/tool/args{}/config{}/lastRunId/lastRunAt`；RunRecord 新增 `agentId/sessionId/tool/tools[]/steps[]/error`。
 
 ## 安全边界（`Unpack` 强制）
 

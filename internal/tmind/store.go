@@ -457,18 +457,43 @@ func (s *Store) UpdateMindmap(id string, ident Identity, baseRev int, mm Mindmap
 }
 
 type NodePatch struct {
-	Status   *string   `json:"status,omitempty"`
-	Title    *string   `json:"title,omitempty"`
-	Prompt   *string   `json:"prompt,omitempty"`
-	Selected *string   `json:"selected,omitempty"`
-	GroupID  *string   `json:"groupId,omitempty"`
-	Layer    *int      `json:"layer,omitempty"`
-	X        *float64  `json:"x,omitempty"`
-	Y        *float64  `json:"y,omitempty"`
-	Z        *float64  `json:"z,omitempty"`
-	Output   *string   `json:"output,omitempty"`
-	Notifier *Identity `json:"-"`
-	Quiet    bool      `json:"-"`
+	Status     *string                 `json:"status,omitempty"`
+	Type       *string                 `json:"type,omitempty"`
+	Title      *string                 `json:"title,omitempty"`
+	Prompt     *string                 `json:"prompt,omitempty"`
+	Selected   *string                 `json:"selected,omitempty"`
+	GroupID    *string                 `json:"groupId,omitempty"`
+	Layer      *int                    `json:"layer,omitempty"`
+	X          *float64                `json:"x,omitempty"`
+	Y          *float64                `json:"y,omitempty"`
+	Z          *float64                `json:"z,omitempty"`
+	Output     *string                 `json:"output,omitempty"`
+	AgentID    *string                 `json:"agentId,omitempty"`
+	ProviderID *string                 `json:"providerId,omitempty"`
+	Runtime    *string                 `json:"runtime,omitempty"`
+	Skill      *string                 `json:"skill,omitempty"`
+	Context    *string                 `json:"context,omitempty"`
+	Sources    *[]string               `json:"sources,omitempty"`
+	URL        *string                 `json:"url,omitempty"`
+	FetchMode  *string                 `json:"fetchMode,omitempty"`
+	Tools      *[]string               `json:"tools,omitempty"`
+	ServerID   *string                 `json:"serverId,omitempty"`
+	Tool       *string                 `json:"tool,omitempty"`
+	SystemID   *string                 `json:"systemId,omitempty"`
+	Options    *[]string               `json:"options,omitempty"`
+	Args       *map[string]interface{} `json:"args,omitempty"`
+	Config     *map[string]string      `json:"config,omitempty"`
+	Notifier   *Identity               `json:"-"`
+	Quiet      bool                    `json:"-"`
+}
+
+func copyStringSlice(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 var validStatus = map[string]bool{"pending": true, "running": true, "waiting": true, "done": true, "blocked": true, "failed": true}
@@ -535,24 +560,86 @@ func (s *Store) PatchNode(id, nodeID string, ident Identity, p NodePatch) (*Node
 		changes = append(changes, fmt.Sprintf("层 %d → %d", n.Layer, *p.Layer))
 		n.Layer = *p.Layer
 	}
+	posChanged := false
 	if p.X != nil {
+		if n.X != *p.X {
+			posChanged = true
+		}
 		n.X = *p.X
 	}
 	if p.Y != nil {
+		if n.Y != *p.Y {
+			posChanged = true
+		}
 		n.Y = *p.Y
 	}
 	if p.Z != nil {
+		if n.Z != *p.Z {
+			posChanged = true
+		}
 		n.Z = *p.Z
 	}
 	if p.Output != nil {
 		n.Output = *p.Output
 		changes = append(changes, "输出已更新")
 	}
+	if p.Type != nil {
+		nt := NormalizeNodeType(*p.Type)
+		if nt != n.Type {
+			if nt == "system" && n.SystemID == "" {
+				return nil, errors.New("system 节点需要先在系统目录添加或补充 systemId")
+			}
+			changes = append(changes, fmt.Sprintf("类型 %s → %s", n.Type, nt))
+			n.Type = nt
+		}
+	}
+	// 通用字符串字段：仅在值变化时记录变更。
+	setStr := func(p *string, dst *string, label string) {
+		if p == nil || *p == *dst {
+			return
+		}
+		*dst = *p
+		changes = append(changes, label+"已更新")
+	}
+	setStr(p.AgentID, &n.AgentID, "绑定智能体")
+	setStr(p.ProviderID, &n.ProviderID, "模型提供商")
+	setStr(p.Runtime, &n.Runtime, "运行环境")
+	setStr(p.Skill, &n.Skill, "技能")
+	setStr(p.Context, &n.Context, "参考上下文")
+	setStr(p.URL, &n.URL, "抓取地址")
+	setStr(p.FetchMode, &n.FetchMode, "抓取模式")
+	setStr(p.ServerID, &n.ServerID, "MCP 服务器")
+	setStr(p.Tool, &n.Tool, "工具")
+	setStr(p.SystemID, &n.SystemID, "systemId")
+	if p.Sources != nil {
+		n.Sources = copyStringSlice(*p.Sources)
+		changes = append(changes, fmt.Sprintf("引用来源（%d）", len(n.Sources)))
+	}
+	if p.Tools != nil {
+		n.Tools = copyStringSlice(*p.Tools)
+		changes = append(changes, fmt.Sprintf("工具白名单（%d）", len(n.Tools)))
+	}
+	if p.Options != nil {
+		n.Options = copyStringSlice(*p.Options)
+		changes = append(changes, "选项已更新")
+	}
+	if p.Args != nil {
+		n.Args = *p.Args
+		changes = append(changes, "工具参数已更新")
+	}
+	if p.Config != nil {
+		cfg := map[string]string{}
+		for k, v := range *p.Config {
+			cfg[k] = v
+		}
+		n.Config = cfg
+		changes = append(changes, "配置已更新")
+	}
+	if posChanged {
+		changes = append(changes, "位置已调整")
+	}
 	if len(changes) == 0 {
 		return n, nil
-	}
-	if p.X != nil || p.Y != nil || p.Z != nil {
-		changes = append(changes, "位置已调整")
 	}
 	w.Mindmap.Version++
 	w.MindmapVersion++
@@ -568,6 +655,240 @@ func (s *Store) PatchNode(id, nodeID string, ident Identity, p NodePatch) (*Node
 	nCopy := *n
 	s.emit(w, "node", map[string]interface{}{"rev": w.Rev, "node": nCopy})
 	return &nCopy, nil
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if max <= 0 || len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…[已截断]"
+}
+
+// AddNode 在导图中新建一个富化节点（自动选择 ID、挂到父节点下并写回修订）。
+func (s *Store) AddNode(id string, ident Identity, in Node) (*Node, error) {
+	if !CanWrite(ident.Role) {
+		return nil, &ErrForbidden{ident.Role, "新增节点"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.projects[id]
+	if w == nil {
+		return nil, errors.New("项目不存在")
+	}
+	if len(w.Mindmap.Nodes) >= MaxNodes {
+		return nil, fmt.Errorf("节点数已达上限 %d", MaxNodes)
+	}
+	in.Type = NormalizeNodeType(in.Type)
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		for _, meta := range NodeTypeCatalog() {
+			if meta.ID == in.Type {
+				in.Title = "新" + meta.Label
+				break
+			}
+		}
+	}
+	if len([]rune(in.Title)) > 200 {
+		return nil, errors.New("节点标题过长")
+	}
+	if in.Status == "" {
+		in.Status = "pending"
+	}
+	if !validStatus[in.Status] {
+		return nil, errors.New("非法状态: " + in.Status)
+	}
+	if in.Layer < 0 || in.Layer >= MaxLayers {
+		return nil, errors.New("层号越界")
+	}
+	if in.Type == "system" && in.SystemID == "" {
+		return nil, errors.New("system 节点需要 systemId")
+	}
+	var parent *Node
+	if in.ParentID != "" {
+		for i := range w.Mindmap.Nodes {
+			if w.Mindmap.Nodes[i].ID == in.ParentID {
+				parent = &w.Mindmap.Nodes[i]
+				break
+			}
+		}
+		if parent == nil {
+			return nil, errors.New("父节点不存在: " + in.ParentID)
+		}
+	}
+	if in.ID == "" {
+		for i := 1; ; i++ {
+			cand := fmt.Sprintf("n%d", i)
+			exists := false
+			for _, n := range w.Mindmap.Nodes {
+				if n.ID == cand {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				in.ID = cand
+				break
+			}
+		}
+	} else {
+		in.ID = strings.TrimSpace(in.ID)
+		if len(in.ID) > MaxIDLen {
+			return nil, errors.New("节点 ID 过长")
+		}
+		for _, n := range w.Mindmap.Nodes {
+			if n.ID == in.ID {
+				return nil, errors.New("节点 ID 已存在: " + in.ID)
+			}
+		}
+	}
+	if in.X == 0 && in.Y == 0 && parent != nil {
+		in.X = parent.X + 240
+		in.Y = parent.Y + 110
+	}
+	w.Mindmap.Nodes = append(w.Mindmap.Nodes, in)
+	if in.ParentID != "" {
+		w.Mindmap.Edges = append(w.Mindmap.Edges, Edge{From: in.ParentID, To: in.ID, Label: "新增"})
+	}
+	w.Mindmap.Version++
+	w.MindmapVersion++
+	w.Rev++
+	s.addRevisionLocked(w, "node", fmt.Sprintf("新增%s节点 %s「%s」", in.Type, in.ID, in.Title), ident.Name, false)
+	s.systemNotifyLocked(w, in.ID, "新增节点："+in.Title+"（"+in.Type+"）", "node-add")
+	s.persistLocked(w)
+	nCopy := in
+	s.emit(w, "node", map[string]interface{}{"rev": w.Rev, "node": nCopy})
+	return &nCopy, nil
+}
+
+// BeginNodeRun 将节点置为 running 并写入运行记录（智能体回显的第一步）。
+func (s *Store) BeginNodeRun(id, nodeID string, ident Identity, rec RunRecord) (*RunRecord, *Node, error) {
+	if !CanRun(ident.Role) {
+		return nil, nil, &ErrForbidden{ident.Role, "运行节点"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.projects[id]
+	if w == nil {
+		return nil, nil, errors.New("项目不存在")
+	}
+	var n *Node
+	for i := range w.Mindmap.Nodes {
+		if w.Mindmap.Nodes[i].ID == nodeID {
+			n = &w.Mindmap.Nodes[i]
+			break
+		}
+	}
+	if n == nil {
+		return nil, nil, os.ErrNotExist
+	}
+	if n.Status == "running" {
+		return nil, nil, errors.New("节点正在运行中，请等待当前任务回显")
+	}
+	if rec.ID == "" {
+		rec.ID = randID("r", 5)
+	}
+	rec.NodeID = nodeID
+	rec.Status = "running"
+	rec.StartedAt = Now()
+	rec.Runtime = n.Runtime
+	n.Status = "running"
+	n.LastRunID = rec.ID
+	n.LastRunAt = rec.StartedAt
+	w.Runs = append(w.Runs, rec)
+	if len(w.Runs) > 300 {
+		w.Runs = w.Runs[len(w.Runs)-300:]
+	}
+	w.Mindmap.Version++
+	w.MindmapVersion++
+	w.Rev++
+	s.addRevisionLocked(w, "run", "开始运行 "+nodeID+"「"+n.Title+"」", ident.Name, false)
+	s.systemNotifyLocked(w, nodeID, "开始运行："+n.Title+"（"+n.Type+"）", "node-run-start")
+	s.persistLocked(w)
+	recCopy := rec
+	nCopy := *n
+	s.emit(w, "run", map[string]interface{}{"rev": w.Rev, "run": recCopy, "status": "running"})
+	s.emit(w, "node", map[string]interface{}{"rev": w.Rev, "node": nCopy})
+	return &recCopy, &nCopy, nil
+}
+
+// FinishNodeRun 写入运行终态、智能体输出/步骤回显、时间轴事件与群通知。
+func (s *Store) FinishNodeRun(id, nodeID, runID, status, output string, steps []map[string]interface{}, errMsg string) (*RunRecord, *Node, error) {
+	if status != "done" && status != "failed" {
+		status = "failed"
+	}
+	output = truncateRunes(output, MaxTextRunes)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.projects[id]
+	if w == nil {
+		return nil, nil, errors.New("项目不存在")
+	}
+	var n *Node
+	for i := range w.Mindmap.Nodes {
+		if w.Mindmap.Nodes[i].ID == nodeID {
+			n = &w.Mindmap.Nodes[i]
+			break
+		}
+	}
+	if n == nil {
+		return nil, nil, os.ErrNotExist
+	}
+	now := Now()
+	var rec *RunRecord
+	for i := range w.Runs {
+		if w.Runs[i].ID == runID {
+			rec = &w.Runs[i]
+			break
+		}
+	}
+	if rec == nil {
+		w.Runs = append(w.Runs, RunRecord{ID: runID, NodeID: nodeID, StartedAt: now})
+		rec = &w.Runs[len(w.Runs)-1]
+	}
+	rec.Status = status
+	rec.FinishedAt = now
+	rec.Output = output
+	rec.Steps = steps
+	rec.Error = errMsg
+	rec.Runtime = n.Runtime
+	n.Status = status
+	n.Output = output
+	n.LastRunID = runID
+	n.LastRunAt = now
+	kind := "agent-echo"
+	title := "智能体回显：" + n.Title
+	switch n.Type {
+	case "fetch":
+		kind, title = "fetch", "抓取完成："+n.Title
+	case "tool":
+		kind, title = "tool", "工具调用："+n.Title
+	case "context":
+		kind, title = "context", "上下文构建："+n.Title
+	}
+	ev := TimelineEvent{ID: randID("t", 5), Kind: kind, Title: title + "（" + status + "）", NodeID: nodeID, At: now, Order: len(w.Timeline.Events)}
+	w.Timeline.Events = append(w.Timeline.Events, ev)
+	w.TimelineVersion++
+	w.Timeline.Version = w.TimelineVersion
+	w.Mindmap.Version++
+	w.MindmapVersion++
+	w.Rev++
+	s.addRevisionLocked(w, "run", "运行结束 "+nodeID+"（"+status+"）", "agent", false)
+	notify := title + " → " + status
+	if output != "" {
+		notify += "：" + snippetText(output, 120)
+	}
+	if errMsg != "" {
+		notify += "（" + snippetText(errMsg, 80) + "）"
+	}
+	s.systemNotifyLocked(w, nodeID, notify, "node-run-done")
+	s.persistLocked(w)
+	recCopy := *rec
+	nCopy := *n
+	s.emit(w, "run", map[string]interface{}{"rev": w.Rev, "run": recCopy})
+	s.emit(w, "node", map[string]interface{}{"rev": w.Rev, "node": nCopy})
+	s.emit(w, "timeline", map[string]interface{}{"rev": w.Rev, "timelineVersion": w.TimelineVersion})
+	return &recCopy, &nCopy, nil
 }
 
 func (s *Store) findGroupLocked(w *Workspace, gid string) *Group {

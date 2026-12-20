@@ -789,6 +789,34 @@ func builtinMCPTools() []map[string]interface{} {
 		{"name": "tarsmind_chain_run", "description": "运行一条已保存的编排链路", "inputSchema": obj(map[string]interface{}{
 			"chainId": map[string]interface{}{"type": "string"}, "input": map[string]interface{}{"type": "string"},
 		}, "chainId", "input")},
+		{"name": "tarsmind_node_types", "description": "列出导图节点类型目录（keypoint/prompt/context/fetch/agent/tool/run/config/collab/review/choice/output/module/system）", "inputSchema": obj(map[string]interface{}{})},
+		{"name": "tarsmind_nodes_list", "description": "列出项目导图节点（ID、类型、状态、智能体、工具白名单、提示词摘要）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_node_get", "description": "读取单个节点的完整属性（含参考上下文、引用来源、工具、配置、输出）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "nodeId": map[string]interface{}{"type": "string"},
+		}, "projectId", "nodeId")},
+		{"name": "tarsmind_node_create", "description": "在导图中新建节点，可指定类型、标题、父节点、层、提示词、绑定智能体、工具白名单、上下文、来源、URL、MCP 工具与参数、配置", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "type": map[string]interface{}{"type": "string"}, "title": map[string]interface{}{"type": "string"},
+			"parentId": map[string]interface{}{"type": "string"}, "layer": map[string]interface{}{"type": "number"}, "prompt": map[string]interface{}{"type": "string"},
+			"agentId": map[string]interface{}{"type": "string"}, "tools": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+			"context": map[string]interface{}{"type": "string"}, "sources": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+			"url": map[string]interface{}{"type": "string"}, "serverId": map[string]interface{}{"type": "string"}, "tool": map[string]interface{}{"type": "string"},
+			"args": map[string]interface{}{"type": "object"}, "config": map[string]interface{}{"type": "object"}, "x": map[string]interface{}{"type": "number"}, "y": map[string]interface{}{"type": "number"},
+		}, "projectId")},
+		{"name": "tarsmind_node_patch", "description": "更新节点属性（status/type/title/prompt/agentId/tools/context/sources/url/serverId/tool/args/config/output 等）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "nodeId": map[string]interface{}{"type": "string"}, "patch": map[string]interface{}{"type": "object", "description": "与 NodePatch 同字段的 JSON 对象"},
+		}, "projectId", "nodeId")},
+		{"name": "tarsmind_node_run", "description": "执行节点并回显结果：智能体节点真实调用模型与工具，fetch 抓取 URL，tool 调 MCP/内置工具，context 构建上下文；结果写回节点、时间轴、群通知", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "nodeId": map[string]interface{}{"type": "string"},
+		}, "projectId", "nodeId")},
+		{"name": "tarsmind_context", "description": "读取项目或节点的参考上下文（文档、引用节点、URL 来源）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "nodeId": map[string]interface{}{"type": "string"}, "limit": map[string]interface{}{"type": "number"},
+		}, "projectId")},
+		{"name": "tarsmind_fetch_url", "description": "抓取 http/https URL 正文（HTML 清洗为文本）", "inputSchema": obj(map[string]interface{}{
+			"url": map[string]interface{}{"type": "string"}, "raw": map[string]interface{}{"type": "boolean"},
+		}, "url")},
+		{"name": "tarsmind_tools_catalog", "description": "列出可用于智能体/节点配置的工具：内置 tm.* 工具、已配置 MCP 服务器与工具、平台智能体", "inputSchema": obj(map[string]interface{}{})},
 	}
 }
 
@@ -891,6 +919,9 @@ func (s *Server) handleMCPProtocol(w http.ResponseWriter, r *http.Request) {
 			}
 			b, _ := json.Marshal(run)
 			respond(mcpTextResult(string(b), !run.OK), "")
+		case "tarsmind_node_types", "tarsmind_nodes_list", "tarsmind_node_get", "tarsmind_node_create", "tarsmind_node_patch", "tarsmind_node_run", "tarsmind_context", "tarsmind_fetch_url", "tarsmind_tools_catalog":
+			text, isErr := s.mcpNodeTool(r.Context(), ident, name, args)
+			respond(mcpTextResult(text, isErr), "")
 		default:
 			respond(mcpTextResult("未知工具: "+name, true), "")
 		}

@@ -36,7 +36,7 @@ func TestPackUnpackValidate(t *testing.T) {
 		t.Fatalf("unpack: %v", err)
 	}
 	info := GetInfo(got)
-	if info.Format != FormatName || info.Nodes != 13 || info.Layers != 9 || info.Events != 2 || info.Runs != 1 || info.Attachments != 1 {
+	if info.Format != FormatName || info.Nodes != 19 || info.Layers != 9 || info.Events != 2 || info.Runs != 1 || info.Attachments != 1 {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 	if got.DocVersion != 3 {
@@ -447,7 +447,7 @@ func TestTimelineDragPersonasCatalogMCP(t *testing.T) {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	c, err := Unpack(raw)
-	if err != nil || c.Mindmap.ID != pid || len(c.Mindmap.Nodes) != 13 {
+	if err != nil || c.Mindmap.ID != pid || len(c.Mindmap.Nodes) != 19 {
 		t.Fatalf("exported .tmind invalid: %v", err)
 	}
 	_ = srv

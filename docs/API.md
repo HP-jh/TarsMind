@@ -11,6 +11,7 @@
 | GET/POST | `/api/personas` · `/api/personas/import` | 读 / admin | 职业列表；导入网关职业（对齐字段） |
 | GET | `/api/agent-templates` | 已认证 | 智能体模板 |
 | GET | `/api/audit` | admin | 审计日志 |
+| GET | `/api/node-types` | 已认证 | 14 种节点类型目录（id/label/icon/hint/group） |
 | GET | `/api/gateway/discover` | 已认证 | 探测 `TARS_MIND_GATEWAY`（默认 http://127.0.0.1:18889）的 `/health`，不读取/转发密钥 |
 | GET/POST | `/api/mcp/tools` · `/api/mcp/call` | 已认证 | 受限 MCP 工具清单与调用（node.patch / timeline.reorder / group.post / tool.call / project.get） |
 | GET/POST | `/api/projects` | 读 / agent+ | 项目列表、新建 `{name,positioning,template:story\|blank}` |
@@ -19,8 +20,9 @@
 | GET | `/api/projects/{id}/export.tmind` | 已认证 | 导出 .tmind |
 | POST | `/api/projects/{id}/doc` | agent+ | `{baseRev,doc}` 乐观锁更新；过期 `409 {conflict:true,rev}` |
 | PUT | `/api/projects/{id}/mindmap` | agent+ | `{baseRev,mindmap}` 整体保存并校验 |
-| POST | `/api/projects/{id}/nodes/{nid}/patch` | agent+ | 更新 title/status/layer/x/y/z/prompt/output/selected/groupId；自动系统通知绑定群 |
-| POST | `/api/projects/{id}/nodes/{nid}/run` | 非 guest/verifier | 派发运行记录（本机未接真实模型时状态 `simulated`） |
+| POST | `/api/projects/{id}/nodes` | agent+ | 新建节点 `{type,title,parentId?,layer?,x?,y?,prompt?,agentId?,tools?,context?,sources?,url?,serverId?,tool?,args?,config?}`，自动分配 ID 并写回文档/修订 |
+| POST | `/api/projects/{id}/nodes/{nid}/patch` | agent+ | 更新 title/status/type/layer/x/y/z/prompt/output/selected/groupId/agentId/providerId/runtime/skill/context/sources/url/fetchMode/tools/serverId/tool/args/config/systemId；自动系统通知绑定群 |
+| POST | `/api/projects/{id}/nodes/{nid}/run` | 非 guest/verifier | 按类型真实执行并回显 `{ok,run,simulated,echoed,error}`：agent/run/prompt 调绑定智能体（节点 tools 覆盖白名单），fetch 抓 URL，context 构建上下文，tool 调 MCP/内置工具；未绑定智能体的普通节点回退 `simulated` |
 | POST | `/api/projects/{id}/timeline/reorder` | agent+ | `{baseRev,ids[]}` 拖动重排 |
 | PATCH | `/api/projects/{id}/timeline/{eid}` | agent+ | milestone/done/at/title |
 | POST | `/api/projects/{id}/heartbeat` | agent+ | 写入心跳事件（kind/title/nodeId） |
@@ -93,6 +95,6 @@
 | POST | `/api/chains/{id}/run` | 执行链路 `{input}` → `{ok, run}` |
 | GET/POST | `/api/gateway/binding` | 查看 / 保存 TSG 网关地址与密钥（密文落盘，仅回显 `keyMasked`） |
 | POST | `/api/gateway/binding/probe` | 带 `Authorization: Bearer` 与 `X-TSG-Key` 探活 `gatewayUrl/health` |
-| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call` |
+| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call`。v0.4.0 工具：`tarsmind_node_types`、`tarsmind_nodes_list`、`tarsmind_node_get`、`tarsmind_node_create`、`tarsmind_node_patch`、`tarsmind_node_run`、`tarsmind_context`、`tarsmind_fetch_url`、`tarsmind_tools_catalog`；Shell 使用 `tarsmind tools/tool/nodes/node-run/agent-chat` 直调 |
 
 详细语义、安全设计与边界见 `docs/AGENT_PLATFORM.md`。

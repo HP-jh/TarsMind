@@ -30,6 +30,11 @@ func usage() {
   tarsmind info      <file.tmind>
   tarsmind export   <file.tmind> --out DIR [--mindmap-only]
   tarsmind import   <old.mindmap.json> --out FILE.tmind [--doc TEXT]
+  tarsmind tools    [--server URL] [--data DIR] [--token TOKEN]
+  tarsmind tool     <name> [--project ID] [--node ID] [--arg k=v ...] [--json JSON]
+  tarsmind nodes    --project ID
+  tarsmind node-run --project ID --node ID
+  tarsmind agent-chat <agentId> <prompt...> [--session ID]
   tarsmind version
 `)
 }
@@ -54,6 +59,16 @@ func main() {
 		os.Exit(cmdImport(args))
 	case "serve":
 		os.Exit(cmdServe(args))
+	case "tools":
+		os.Exit(cmdTools(args))
+	case "tool":
+		os.Exit(cmdTool(args))
+	case "nodes":
+		os.Exit(cmdNodes(args))
+	case "node-run":
+		os.Exit(cmdNodeRun(args))
+	case "agent-chat":
+		os.Exit(cmdAgentChat(args))
 	case "help", "--help", "-h":
 		usage()
 	default:
@@ -251,6 +266,277 @@ func cmdServe(args []string) int {
 	}()
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintln(os.Stderr, "监听失败:", err)
+		return 1
+	}
+	return 0
+}
+
+// ---------- Shell 直调：通过本机 TarsMind 的 MCP Server (/mcp) 执行工具 ----------
+
+type toolCLI struct {
+	server  string
+	data    string
+	token   string
+	session string
+	jsonStr string
+	kv      map[string]string
+	pos     []string
+}
+
+func defaultDataDir() string {
+	if env := os.Getenv("TARS_MIND_DATA"); env != "" {
+		return env
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".tarsmind")
+}
+
+func parseToolCLI(args []string) (*toolCLI, error) {
+	o := &toolCLI{server: "http://127.0.0.1:18892", data: defaultDataDir(), kv: map[string]string{}}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		next := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s 缺少参数值", a)
+			}
+			i++
+			return args[i], nil
+		}
+		var err error
+		switch a {
+		case "--server":
+			o.server, err = next()
+		case "--data":
+			o.data, err = next()
+		case "--token":
+			o.token, err = next()
+		case "--session":
+			o.session, err = next()
+		case "--json":
+			o.jsonStr, err = next()
+		case "--project":
+			o.kv["projectId"], err = next()
+		case "--node":
+			o.kv["nodeId"], err = next()
+		case "--agent":
+			o.kv["agentId"], err = next()
+		case "--url":
+			o.kv["url"], err = next()
+		case "--arg":
+			var kv string
+			kv, err = next()
+			if err == nil {
+				idx := strings.Index(kv, "=")
+				if idx <= 0 {
+					return nil, fmt.Errorf("--arg 需要 key=value 格式: %s", kv)
+				}
+				o.kv[kv[:idx]] = kv[idx+1:]
+			}
+		default:
+			if strings.HasPrefix(a, "--") {
+				return nil, fmt.Errorf("未知选项: %s", a)
+			}
+			o.pos = append(o.pos, a)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if o.token == "" {
+		if b, err := os.ReadFile(filepath.Join(o.data, "access-key.txt")); err == nil {
+			o.token = strings.TrimSpace(string(b))
+		}
+	}
+	if o.token == "" {
+		return nil, fmt.Errorf("未找到访问令牌：请用 --token 指定，或确认数据目录 %s 下存在 access-key.txt", o.data)
+	}
+	o.server = strings.TrimRight(o.server, "/")
+	return o, nil
+}
+
+func cliRPC(o *toolCLI, method string, params interface{}) (string, bool, error) {
+	payload, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	req, err := http.NewRequest(http.MethodPost, o.server+"/mcp", bytes.NewReader(payload))
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+o.token)
+	resp, err := (&http.Client{Timeout: 190 * time.Second}).Do(req)
+	if err != nil {
+		return "", false, fmt.Errorf("连接 TarsMind 失败（%s）: %w", o.server, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != 200 {
+		return "", false, fmt.Errorf("TarsMind HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var env struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return "", false, fmt.Errorf("响应解析失败: %w", err)
+	}
+	if env.Error != nil {
+		return "", true, fmt.Errorf("%s", env.Error.Message)
+	}
+	var parts []string
+	for _, c := range env.Result.Content {
+		if c.Text != "" {
+			parts = append(parts, c.Text)
+		}
+	}
+	return strings.Join(parts, "\n"), env.Result.IsError, nil
+}
+
+func toolArgsFromCLI(o *toolCLI) map[string]interface{} {
+	args := map[string]interface{}{}
+	if o.jsonStr != "" {
+		_ = json.Unmarshal([]byte(o.jsonStr), &args)
+	}
+	for k, v := range o.kv {
+		var parsed interface{}
+		if json.Unmarshal([]byte(v), &parsed) == nil {
+			args[k] = parsed
+		} else {
+			args[k] = v
+		}
+	}
+	return args
+}
+
+func cmdTools(args []string) int {
+	// tools 没有位置参数，借 parseToolCLI 解析选项并读取令牌。
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	payload, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]interface{}{}})
+	req, _ := http.NewRequest(http.MethodPost, o.server+"/mcp", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+o.token)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	var env struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&env)
+	for _, t := range env.Result.Tools {
+		fmt.Printf("%-26s %s\n", t.Name, t.Description)
+	}
+	return 0
+}
+
+func cmdTool(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if len(o.pos) == 0 {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind tool <name> [--project ID] [--node ID] [--arg k=v ...] [--json JSON]")
+		return 2
+	}
+	name := o.pos[0]
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": name, "arguments": toolArgsFromCLI(o)})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdNodes(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind nodes --project ID")
+		return 2
+	}
+	argsMap := toolArgsFromCLI(o)
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_nodes_list", "arguments": argsMap})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdNodeRun(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" || o.kv["nodeId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind node-run --project ID --node ID")
+		return 2
+	}
+	argsMap := toolArgsFromCLI(o)
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_node_run", "arguments": argsMap})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdAgentChat(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if len(o.pos) < 2 {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind agent-chat <agentId> <prompt...> [--session ID]")
+		return 2
+	}
+	argsMap := toolArgsFromCLI(o)
+	argsMap["agentId"] = o.pos[0]
+	argsMap["prompt"] = strings.Join(o.pos[1:], " ")
+	if o.session != "" {
+		argsMap["sessionId"] = o.session
+	}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_agent_chat", "arguments": argsMap})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
 		return 1
 	}
 	return 0

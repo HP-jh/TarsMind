@@ -181,6 +181,18 @@
           <div class="obs-note-head">
             <div class="obs-breadcrumb">TarsMind Vault <span>/</span> <b id="mapProjectName">项目</b> <span>/</span> 思维导图 <span class="obs-badge">9 层语义图谱</span></div>
             <div class="row obs-note-tools" id="mapCtl">
+              <select class="inp map-mini-select" id="newNodeType" title="要新增的节点类型"></select>
+              <button class="btn btn-sm" id="btnAddNode" title="以当前选中节点为父节点新建节点">＋ 节点</button>
+              <select class="inp map-mini-select" id="mapStatusFilter" title="按状态过滤">
+                <option value="">全部状态</option>
+                <option value="pending">待处理</option>
+                <option value="running">运行中</option>
+                <option value="waiting">等待中</option>
+                <option value="done">已完成</option>
+                <option value="blocked">受阻</option>
+                <option value="failed">失败</option>
+              </select>
+              <span class="tool-sep"></span>
               <label class="slider-lbl">X<input type="range" id="mapRotate" min="-60" max="60" value="0" title="旋转 X 轴"></label>
               <label class="slider-lbl">Y<input type="range" id="mapRotY" min="-80" max="80" value="0" title="旋转 Y 轴"></label>
               <button class="btn btn-sm" id="btnMapZoomOut" title="缩小">−</button>
@@ -193,7 +205,7 @@
           <div class="map-wrap">
             <div class="map-stage" id="mapStage">
               <div class="map-world" id="mapWorld"></div>
-              <div class="map-hint">拖动节点 · 滚轮缩放 · 拖滑杆进入 3D · 空白处双击回正</div>
+              <div class="map-hint">拖动节点 · 滚轮缩放 · 拖滑杆进入 3D · 点击节点在右侧配置智能体/工具/上下文</div>
             </div>
           </div>
           <div class="map-legend" id="mapLayers"></div>

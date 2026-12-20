@@ -1,6 +1,7 @@
 package tmind
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -221,6 +222,25 @@ func (s *Server) handleMindmap(w http.ResponseWriter, r *http.Request, ident Ide
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "rev": ws.Rev, "mindmapVersion": ws.MindmapVersion})
 }
 
+func (s *Server) handleNodeTypes(w http.ResponseWriter, r *http.Request, _ Identity) {
+	writeJSON(w, 200, map[string]interface{}{"ok": true, "types": NodeTypeCatalog()})
+}
+
+func (s *Server) handleNodeAdd(w http.ResponseWriter, r *http.Request, ident Identity) {
+	var in Node
+	if err := decodeBody(r, &in, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	n, err := s.Store.AddNode(r.PathValue("id"), ident, in)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	ws := s.Store.Get(r.PathValue("id"))
+	writeJSON(w, 200, map[string]interface{}{"ok": true, "node": n, "rev": ws.Rev, "mindmapVersion": ws.MindmapVersion})
+}
+
 func (s *Server) handleNodePatch(w http.ResponseWriter, r *http.Request, ident Identity) {
 	var p NodePatch
 	if err := decodeBody(r, &p, 1<<20); err != nil {
@@ -237,12 +257,24 @@ func (s *Server) handleNodePatch(w http.ResponseWriter, r *http.Request, ident I
 }
 
 func (s *Server) handleNodeRun(w http.ResponseWriter, r *http.Request, ident Identity) {
-	rec, err := s.Store.RunNode(r.PathValue("id"), r.PathValue("nid"), ident)
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+	rec, simulated, err := s.runNodeReal(ctx, ident, r.PathValue("id"), r.PathValue("nid"))
 	if err != nil {
-		writeStoreErr(w, err)
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, "节点不存在")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]interface{}{"ok": true, "run": rec, "simulated": rec.Status == "simulated", "note": "simulated 表示本机未接入真实模型，仅记录编排动作"})
+	ok := rec.Status != "failed"
+	errText := rec.Error
+	writeJSON(w, 200, map[string]interface{}{
+		"ok": ok, "run": rec, "simulated": simulated, "echoed": !simulated && ok,
+		"error": errText,
+		"note":  "运行结果已回显到节点、时间轴与绑定群",
+	})
 }
 
 func (s *Server) handleTimelineReorder(w http.ResponseWriter, r *http.Request, ident Identity) {

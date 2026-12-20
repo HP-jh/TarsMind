@@ -1,11 +1,14 @@
 // Package tmind 实现 TarsMind 的核心数据模型：.tmind 容器、9 层导图、时间轴、群组、职业与系统目录。
 package tmind
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	AppName       = "TarsMind"
-	Version       = "0.3.2"
+	Version       = "0.4.0"
 	Positioning   = "跨客户端跨环境的智能体写作与交互编排软件"
 	FormatName    = "tarsmind"
 	FormatVersion = 1
@@ -63,6 +66,65 @@ type Node struct {
 	Selected string   `json:"selected,omitempty"`
 	Output   string   `json:"output,omitempty"`
 	ModuleID string   `json:"moduleId,omitempty"`
+
+	// v0.4.0 富化字段：让节点可以指定智能体、工具、上下文、抓取源与配置。
+	AgentID    string                 `json:"agentId,omitempty"`    // 绑定的平台智能体 ID
+	ProviderID string                 `json:"providerId,omitempty"` // 可选模型提供商覆盖
+	Context    string                 `json:"context,omitempty"`    // 参考上下文（自由文本）
+	Sources    []string               `json:"sources,omitempty"`    // 引用来源：节点 ID / doc / URL
+	URL        string                 `json:"url,omitempty"`        // fetch 节点抓取地址
+	FetchMode  string                 `json:"fetchMode,omitempty"`  // text（默认）/ raw
+	Tools      []string               `json:"tools,omitempty"`      // 指定该节点可用工具；空=沿用智能体白名单
+	ServerID   string                 `json:"serverId,omitempty"`   // tool 节点：MCP 服务器 ID / builtin
+	Tool       string                 `json:"tool,omitempty"`       // tool 节点：工具名
+	Args       map[string]interface{} `json:"args,omitempty"`       // tool 节点：参数 JSON
+	Config     map[string]string      `json:"config,omitempty"`     // config 节点：键值配置
+	LastRunID  string                 `json:"lastRunId,omitempty"`
+	LastRunAt  string                 `json:"lastRunAt,omitempty"`
+}
+
+// NodeTypeMeta 描述一种节点类型的展示与语义，供前端渲染与 API 下发。
+type NodeTypeMeta struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Icon  string `json:"icon"`
+	Hint  string `json:"hint"`
+	Group string `json:"group"` // basic / input / execute / collab / decision / system
+}
+
+func NodeTypeCatalog() []NodeTypeMeta {
+	return []NodeTypeMeta{
+		{"keypoint", "要点", "◆", "普通要点、说明或占位节点", "basic"},
+		{"prompt", "提示词", "✎", "任务提示词、约束与交付要求", "input"},
+		{"context", "参考上下文", "▤", "引用文档、节点输出或外部资料作为上下文", "input"},
+		{"fetch", "抓取源", "↯", "抓取 URL 正文并沉淀到节点输出", "input"},
+		{"agent", "智能体", "✦", "绑定平台智能体，按提示词与工具执行", "execute"},
+		{"tool", "工具", "⚒", "直接调用 MCP 工具或内置工具并传参", "execute"},
+		{"run", "运行任务", "▶", "显式运行任务节点（与运行中状态区分）", "execute"},
+		{"config", "配置", "⚙", "模型、沙箱、轮次等键值配置", "execute"},
+		{"collab", "协作", "⇄", "多智能体并行分工与汇总", "collab"},
+		{"review", "复核", "✓", "事实核查、风险与合规复核", "collab"},
+		{"choice", "人工决策", "⑂", "A/B 选项由人拍板", "decision"},
+		{"output", "产物", "▣", "阶段或最终交付产物", "basic"},
+		{"module", "模块沉淀", "◈", "把可复用内容沉淀为模块", "basic"},
+		{"system", "系统", "⌂", "系统目录中的系统/网关入口", "system"},
+	}
+}
+
+var validNodeTypes = func() map[string]bool {
+	m := map[string]bool{}
+	for _, t := range NodeTypeCatalog() {
+		m[t.ID] = true
+	}
+	return m
+}()
+
+func NormalizeNodeType(t string) string {
+	t = strings.ToLower(strings.TrimSpace(t))
+	if validNodeTypes[t] {
+		return t
+	}
+	return "keypoint"
 }
 
 type Edge struct {
@@ -86,7 +148,7 @@ type Mindmap struct {
 // TimelineEvent 是可拖拽排序的时间轴/运行事件。
 type TimelineEvent struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // milestone / run / message / heartbeat
+	Kind      string `json:"kind"` // milestone / run / message / heartbeat / agent-echo / fetch / tool
 	Title     string `json:"title"`
 	NodeID    string `json:"nodeId,omitempty"`
 	At        string `json:"at,omitempty"`
@@ -101,13 +163,19 @@ type Timeline struct {
 }
 
 type RunRecord struct {
-	ID         string `json:"id"`
-	NodeID     string `json:"nodeId"`
-	Status     string `json:"status"` // queued / simulated / done / failed
-	StartedAt  string `json:"startedAt"`
-	FinishedAt string `json:"finishedAt,omitempty"`
-	Output     string `json:"output"`
-	Runtime    string `json:"runtime,omitempty"`
+	ID         string                   `json:"id"`
+	NodeID     string                   `json:"nodeId"`
+	Status     string                   `json:"status"` // running / queued / simulated / done / failed
+	StartedAt  string                   `json:"startedAt"`
+	FinishedAt string                   `json:"finishedAt,omitempty"`
+	Output     string                   `json:"output"`
+	Runtime    string                   `json:"runtime,omitempty"`
+	AgentID    string                   `json:"agentId,omitempty"`
+	SessionID  string                   `json:"sessionId,omitempty"`
+	Tool       string                   `json:"tool,omitempty"`
+	Tools      []string                 `json:"tools,omitempty"`
+	Steps      []map[string]interface{} `json:"steps,omitempty"`
+	Error      string                   `json:"error,omitempty"`
 }
 
 type Manifest struct {
@@ -148,31 +216,41 @@ func NewMindmap(id, name, positioning string) Mindmap {
 	return mm
 }
 
-// NewStoryMindmap 生成与网关 v5.7 一致的 13 节点故事模板。
+// NewStoryMindmap 生成富化后的 18 节点故事模板：覆盖上下文、抓取、智能体、
+// 工具、配置、运行任务、协作、复核、人工决策、产物与模块沉淀等类型。
 func NewStoryMindmap(id, name, positioning string) Mindmap {
 	mm := NewMindmap(id, name, positioning)
 	if positioning == "" {
 		mm.Positioning = "用 9 层导图完成一次从定位到模块沉淀的协作"
 	}
-	root := Node{ID: "n1", Type: "keypoint", Title: "项目定位", Layer: 0, X: 0, Y: 0, Z: 0, Prompt: mm.Positioning}
+	root := Node{ID: "n1", Type: "keypoint", Title: "项目定位", Layer: 0, X: 0, Y: -20, Z: 0, Status: "pending", Prompt: mm.Positioning}
 	mm.Nodes = append(mm.Nodes, root)
 	mm.Edges = append(mm.Edges, Edge{From: "", To: "n1", Label: "根"})
 	add := func(n Node, from, label string) {
+		if n.Status == "" {
+			n.Status = "pending"
+		}
 		mm.Edges = append(mm.Edges, Edge{From: from, To: n.ID, Label: label})
 		mm.Nodes = append(mm.Nodes, n)
 	}
-	add(Node{ID: "n2", ParentID: "n1", Type: "keypoint", Title: "目标拆解", Layer: 1, X: -220, Y: 40}, "n1", "拆解")
-	add(Node{ID: "n3", ParentID: "n1", Type: "keypoint", Title: "提示词与约束", Layer: 1, X: 220, Y: 40}, "n1", "提示词")
-	add(Node{ID: "n4", ParentID: "n3", Type: "agent", Title: "规划智能体", Layer: 2, Runtime: "local", Skill: "planner", X: 120, Y: 110}, "n3", "执行")
-	add(Node{ID: "n5", ParentID: "n3", Type: "agent", Title: "写作智能体", Layer: 2, Runtime: "gateway", Skill: "writer", X: 320, Y: 110}, "n3", "执行")
-	add(Node{ID: "n6", ParentID: "n4", Type: "collab", Title: "并行协作分工", Layer: 3, X: -320, Y: 170}, "n4", "并行")
-	add(Node{ID: "n7", ParentID: "n5", Type: "collab", Title: "交叉汇总", Layer: 3, X: 330, Y: 190}, "n5", "汇总")
-	add(Node{ID: "n8", ParentID: "n7", Type: "review", Title: "复核与审计", Layer: 4, X: 80, Y: 240}, "n7", "复核")
-	add(Node{ID: "n9", ParentID: "n8", Type: "choice", Title: "人工 A/B 选择", Layer: 5, Options: []string{"A 保守方案", "B 激进方案"}, X: -80, Y: 300}, "n8", "决策")
-	add(Node{ID: "n10", ParentID: "n9", Type: "keypoint", Title: "总结", Layer: 6, X: -300, Y: 360}, "n9", "通过")
-	add(Node{ID: "n11", ParentID: "n9", Type: "keypoint", Title: "模块沉淀", Layer: 7, X: 20, Y: 400}, "n9", "通过")
-	add(Node{ID: "n12", ParentID: "n9", Type: "keypoint", Title: "后续开发", Layer: 8, X: 300, Y: 400}, "n9", "通过")
-	add(Node{ID: "n13", ParentID: "n1", Type: "system", Title: "TarsSecureGuard 网关", Layer: 2, SystemID: "gateway", X: 520, Y: -20}, "n1", "系统")
+	add(Node{ID: "n2", ParentID: "n1", Type: "keypoint", Title: "目标拆解", Layer: 1, X: -280, Y: 80, Prompt: "拆解目标、约束与交付物"}, "n1", "拆解")
+	add(Node{ID: "n3", ParentID: "n1", Type: "prompt", Title: "提示词与约束", Layer: 1, X: 260, Y: 80, Prompt: "写清任务目标、输入、输出格式与禁止项"}, "n1", "提示词")
+	add(Node{ID: "n14", ParentID: "n1", Type: "context", Title: "参考上下文", Layer: 1, X: -20, Y: 80, Prompt: "汇集项目文档、关键节点输出与外部资料", Sources: []string{"doc"}}, "n1", "上下文")
+	add(Node{ID: "n15", ParentID: "n14", Type: "fetch", Title: "资料抓取", Layer: 1, X: -380, Y: 180, Prompt: "抓取外部网页正文并作为参考上下文", FetchMode: "text"}, "n14", "抓取")
+	add(Node{ID: "n4", ParentID: "n3", Type: "agent", Title: "规划智能体", Layer: 2, Runtime: "local", Skill: "planner", X: 0, Y: 180, Prompt: "把目标拆成可执行步骤并标出依赖", Tools: []string{"tm.context", "tm.list_nodes"}}, "n3", "执行")
+	add(Node{ID: "n5", ParentID: "n3", Type: "agent", Title: "写作智能体", Layer: 2, Runtime: "gateway", Skill: "writer", X: 300, Y: 180, Prompt: "按大纲撰写、扩写与润色", Tools: []string{"tm.context", "tm.doc.read"}}, "n3", "执行")
+	add(Node{ID: "n18", ParentID: "n3", Type: "config", Title: "模型与运行配置", Layer: 2, X: 540, Y: 80, Config: map[string]string{"model": "在节点检查器绑定平台智能体", "maxRounds": "6", "sandbox": "local-sandbox"}}, "n3", "配置")
+	add(Node{ID: "n16", ParentID: "n5", Type: "tool", Title: "工具：文档读取", Layer: 2, ServerID: "builtin", Tool: "tm.doc.read", Args: map[string]interface{}{"limit": 2000}, X: 60, Y: 290}, "n5", "工具")
+	add(Node{ID: "n17", ParentID: "n5", Type: "tool", Title: "工具：上下文构建", Layer: 2, ServerID: "builtin", Tool: "tm.context", X: 560, Y: 290}, "n5", "工具")
+	add(Node{ID: "n6", ParentID: "n4", Type: "collab", Title: "并行协作分工", Layer: 3, X: -380, Y: 290, Prompt: "拆分并行子任务与消息总线"}, "n4", "并行")
+	add(Node{ID: "n7", ParentID: "n5", Type: "collab", Title: "交叉汇总", Layer: 3, X: 340, Y: 390, Prompt: "汇总多智能体输出并去重"}, "n5", "汇总")
+	add(Node{ID: "n19", ParentID: "n7", Type: "run", Title: "汇总智能体任务", Layer: 3, X: 570, Y: 390, Runtime: "local", Prompt: "基于各智能体回显生成交叉汇总结论", Tools: []string{"tm.context", "tm.list_nodes"}}, "n7", "运行")
+	add(Node{ID: "n8", ParentID: "n7", Type: "review", Title: "复核与审计", Layer: 4, X: 120, Y: 390, Prompt: "核查事实、权限与风险，标注未确认项"}, "n7", "复核")
+	add(Node{ID: "n9", ParentID: "n8", Type: "choice", Title: "人工 A/B 选择", Layer: 5, Options: []string{"A 保守方案", "B 激进方案"}, X: -100, Y: 490}, "n8", "决策")
+	add(Node{ID: "n10", ParentID: "n9", Type: "output", Title: "总结", Layer: 6, X: -340, Y: 590, Prompt: "汇总结论与下一步"}, "n9", "通过")
+	add(Node{ID: "n11", ParentID: "n9", Type: "module", Title: "模块沉淀", Layer: 7, X: -40, Y: 590, Prompt: "沉淀可复用产物"}, "n9", "通过")
+	add(Node{ID: "n12", ParentID: "n9", Type: "keypoint", Title: "后续开发", Layer: 8, X: 260, Y: 590, Prompt: "后续迭代与待办"}, "n9", "通过")
+	add(Node{ID: "n13", ParentID: "n1", Type: "system", Title: "TarsSecureGuard 网关", Layer: 2, SystemID: "gateway", X: 560, Y: -20}, "n1", "系统")
 	return mm
 }
 

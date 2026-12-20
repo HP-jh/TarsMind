@@ -2,7 +2,37 @@
 /* TarsMind 0.1.0 前端：无第三方依赖，DOM API 构建动态区域。 */
 const S = { token: '', mode: 'standalone', identity: null, projects: [], ws: null, pid: '', view: 'doc', editorMode: 'edit',
   selectedNode: '', selectedGroup: '', zoom: 0.85, panX: 0, panY: 0, mapFitted: false, rotX: 0, rotY: 0, catalog: [], personas: [], templates: [],
-  dirty: false, saveTimer: null, docSideTimer: null, saveInFlight: false, isComposing: false, renderedDoc: null, sse: null };
+  dirty: false, saveTimer: null, docSideTimer: null, saveInFlight: false, isComposing: false, renderedDoc: null, sse: null,
+  nodeTypes: [], platformAgents: [], mcpServers: [], mapFilter: 'all', mapStatusFilter: '', inspectorDirty: false };
+
+const NODE_TYPES_FALLBACK = [
+  { id: 'keypoint', label: '要点', icon: '◆', hint: '普通要点、说明或占位节点' },
+  { id: 'prompt', label: '提示词', icon: '✎', hint: '任务提示词、约束与交付要求' },
+  { id: 'context', label: '参考上下文', icon: '▤', hint: '引用文档、节点输出或外部资料作为上下文' },
+  { id: 'fetch', label: '抓取源', icon: '↯', hint: '抓取 URL 正文并沉淀到节点输出' },
+  { id: 'agent', label: '智能体', icon: '✦', hint: '绑定平台智能体，按提示词与工具执行' },
+  { id: 'tool', label: '工具', icon: '⚒', hint: '直接调用 MCP 工具或内置工具并传参' },
+  { id: 'run', label: '运行任务', icon: '▶', hint: '显式运行任务节点（与运行中状态区分）' },
+  { id: 'config', label: '配置', icon: '⚙', hint: '模型、沙箱、轮次等键值配置' },
+  { id: 'collab', label: '协作', icon: '⇄', hint: '多智能体并行分工与汇总' },
+  { id: 'review', label: '复核', icon: '✓', hint: '事实核查、风险与合规复核' },
+  { id: 'choice', label: '人工决策', icon: '⑂', hint: 'A/B 选项由人拍板' },
+  { id: 'output', label: '产物', icon: '▣', hint: '阶段或最终交付物' },
+  { id: 'module', label: '模块沉淀', icon: '◈', hint: '把可复用内容沉淀为模块' },
+  { id: 'system', label: '系统', icon: '⌂', hint: '系统目录中的系统/网关入口' }
+];
+const BUILTIN_TOOLS = [
+  { name: 'tm.context', label: '上下文构建', desc: '项目文档 + 引用节点 + 来源' },
+  { name: 'tm.list_nodes', label: '节点列表', desc: '读取导图节点摘要' },
+  { name: 'tm.doc.read', label: '文档读取', desc: '读取当前项目文档' },
+  { name: 'tm.fetch_url', label: '网页抓取', desc: '抓取 URL 正文' }
+];
+const STATUS_LABEL = { pending: '待处理', running: '运行中', waiting: '等待中', done: '已完成', blocked: '受阻', failed: '失败' };
+function nodeTypes() { return (S.nodeTypes && S.nodeTypes.length) ? S.nodeTypes : NODE_TYPES_FALLBACK; }
+function nodeTypeMeta(t) { const id = t || 'keypoint'; return nodeTypes().find(x => x.id === id) || { id, label: id, icon: '◆', hint: '' }; }
+function statusLabel(s) { return STATUS_LABEL[s || 'pending'] || (s || 'pending'); }
+function hostOf(u) { try { return new URL(u).host; } catch (_) { return u || ''; } }
+function snippet(s, n) { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; }
 try { const savedMode = localStorage.getItem('tm-editor-mode'); if (['edit', 'read', 'split', 'source'].includes(savedMode)) S.editorMode = savedMode; } catch (_) {}
 
 const $ = id => document.getElementById(id);
@@ -50,7 +80,7 @@ async function boot() {
       S.projects = [{ id: c.id, name: c.snapshot.name }];
     }
     await selectProject(S.projects[0].id);
-    loadCatalog(); loadPersonas(); loadTemplates();
+    loadCatalog(); loadPersonas(); loadTemplates(); await loadMapMeta();
     discoverGateway();
     if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
   } catch (e) { toast('初始化失败：' + e.message); }
@@ -104,6 +134,11 @@ function silentReload() {
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(async () => { if (!S.pid) return; try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); } catch (_) {} }, 180);
 }
+async function reloadNow() {
+  clearTimeout(reloadTimer);
+  if (!S.pid) return;
+  try { const d = await api('/api/projects/' + S.pid); S.ws = d.snapshot; renderAll(); } catch (_) {}
+}
 
 /* ---------------- nav ---------------- */
 const VIEW_META = {
@@ -127,7 +162,10 @@ function setView(v) {
     if ($('feishuSub')) $('feishuSub').textContent = meta[2];
   }
   if (v === 'doc') renderDoc();
-  if (v === 'map') { renderMap(); if (!S.mapFitted) { fitMapView(); S.mapFitted = true; applyMapTransform(); } }
+  if (v === 'map') {
+    renderMap(); if (!S.mapFitted) { fitMapView(); S.mapFitted = true; applyMapTransform(); }
+    loadMapMeta().then(() => { if (S.view === 'map' && !S.inspectorDirty) renderInspector(); });
+  }
   if (v === 'timeline') renderTimeline();
   if (v === 'chat') renderChat();
   if (v === 'system') renderSystem();
@@ -722,7 +760,6 @@ function nodeColorByLayer(l) { return l; }
 function renderMap() {
   if (!S.ws) return;
   const world = $('mapWorld'); clear(world);
-  const stage = $('mapStage');
   // 层参考环
   for (let l = 0; l < 9; l++) {
     const ring = ce('div', 'map-grid');
@@ -730,11 +767,17 @@ function renderMap() {
     ring.style.cssText = 'width:' + size + 'px;height:' + size + 'px;left:' + (-size / 2) + 'px;top:' + (-size / 2) + 'px;transform:translateZ(' + (l * 60) + 'px)';
     world.appendChild(ring);
   }
-  const nodes = S.ws.mindmap.nodes || [];
-  const byId = {}; nodes.forEach(n => { byId[n.id] = n; });
-  // 图谱连线：父节点 → 子节点（回正时是 2D 图谱视图；旋转进入 3D 时自动隐藏连线）
-  nodes.forEach(n => {
-    const p = byId[n.parentId]; if (!p) return;
+  const allNodes = S.ws.mindmap.nodes || [];
+  const byId = {}; allNodes.forEach(n => { byId[n.id] = n; });
+  const filterType = S.mapFilter || 'all';
+  const filterStatus = S.mapStatusFilter || '';
+  const visible = allNodes.filter(n => (filterType === 'all' || (n.type || 'keypoint') === filterType) && (!filterStatus || (n.status || 'pending') === filterStatus));
+  const visIds = {}; visible.forEach(n => { visIds[n.id] = true; });
+  const edgeLabels = {};
+  (S.ws.mindmap.edges || []).forEach(e => { if (e.to && e.label) edgeLabels[(e.from || '') + '→' + e.to] = e.label; });
+  // 图谱连线 + 关系标签
+  visible.forEach(n => {
+    const p = byId[n.parentId]; if (!p || !visIds[p.id]) return;
     const px = Number(p.x) || 0, py = Number(p.y) || 0, pz = (Number(p.layer) || 0) * 60 + (Number(p.z) || 0);
     const dx = (Number(n.x) || 0) - px, dy = (Number(n.y) || 0) - py;
     const len = Math.max(14, Math.hypot(dx, dy));
@@ -742,21 +785,62 @@ function renderMap() {
     edge.style.width = len.toFixed(1) + 'px';
     edge.style.transform = 'translate3d(' + px + 'px,' + py + 'px,' + pz + 'px) rotateZ(' + (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(2) + 'deg)';
     world.appendChild(edge);
+    const label = edgeLabels[(p.id || '') + '→' + n.id];
+    if (label) {
+      const ld = ce('div', 'map-edge-label', label);
+      ld.style.transform = 'translate3d(' + ((px + dx / 2).toFixed(1)) + 'px,' + ((py + dy / 2).toFixed(1)) + 'px,' + pz + 'px) translate(-50%,-50%)';
+      world.appendChild(ld);
+    }
   });
-  nodes.forEach(n => {
+  visible.forEach(n => {
     const lv = Number(n.layer) || 0;
-    const el = ce('div', 'map-node layer-' + lv + ' status-' + (n.status || 'pending') + (S.selectedNode === n.id ? ' selected' : ''));
-    el.dataset.node = n.id;
+    const t = nodeTypeMeta(n.type);
+    const st = n.status || 'pending';
+    const el = ce('div', 'map-node type-' + t.id + ' layer-' + lv + ' status-' + st + (S.selectedNode === n.id ? ' selected' : ''));
+    el.dataset.node = n.id; el.dataset.type = t.id; el.dataset.status = st;
+    el.title = t.label + ' · ' + statusLabel(st) + (n.prompt ? '\n' + n.prompt : '');
     el.style.transform = 'translate3d(' + (Number(n.x) || 0) + 'px,' + (Number(n.y) || 0) + 'px,' + (lv * 60 + (Number(n.z) || 0)) + 'px)';
-    el.appendChild(ce('div', 'nd-title', (n.type === 'system' ? '⚙ ' : '') + n.title));
-    el.appendChild(ce('div', 'nd-sub', n.id + ' · L' + lv + ' · ' + (n.status || 'pending') + (n.groupId ? ' · 群' + n.groupId : '')));
+    const head = ce('div', 'nd-head');
+    head.appendChild(ce('span', 'nd-type-ico', t.icon));
+    head.appendChild(ce('span', 'nd-title', n.title));
+    if (st === 'running') head.appendChild(ce('span', 'nd-live', '●'));
+    el.appendChild(head);
+    el.appendChild(ce('div', 'nd-sub', n.id + ' · ' + t.label + ' · L' + lv + ' · ' + statusLabel(st)));
+    const meta = ce('div', 'nd-meta');
+    if (['agent', 'run', 'prompt'].includes(t.id) && (n.agentId || n.skill)) {
+      const pa = (S.platformAgents || []).find(a => a.id === n.agentId);
+      meta.appendChild(ce('span', 'nd-chip chip-agent', '✦ ' + (pa ? pa.name : (n.agentId ? n.agentId : n.skill))));
+    }
+    if (t.id === 'fetch' && n.url) meta.appendChild(ce('span', 'nd-chip chip-fetch', '↯ ' + hostOf(n.url)));
+    if (t.id === 'tool' && n.tool) meta.appendChild(ce('span', 'nd-chip chip-tool', '⚒ ' + n.tool));
+    if (n.tools && n.tools.length) meta.appendChild(ce('span', 'nd-chip chip-tool', '⚒ ' + (n.tools.includes('*') ? '全部工具' : n.tools.length + ' 工具')));
+    if (n.context || (n.sources && n.sources.length)) meta.appendChild(ce('span', 'nd-chip chip-ctx', '▤ 上下文' + ((n.sources && n.sources.length) ? '·' + n.sources.length : '')));
+    if (t.id === 'config' && n.config) meta.appendChild(ce('span', 'nd-chip chip-cfg', '⚙ ' + Object.keys(n.config).length + ' 项'));
+    if (meta.childNodes.length) el.appendChild(meta);
+    if (st === 'running') el.appendChild(ce('div', 'nd-echo live', '正在执行，等待回显…'));
+    else if (n.output) el.appendChild(ce('div', 'nd-echo', snippet(n.output, 54)));
+    else if (st === 'failed' && n.lastRunAt) el.appendChild(ce('div', 'nd-echo err', '执行失败，查看检查器输出'));
+    else if (n.prompt) el.appendChild(ce('div', 'nd-echo muted', snippet(n.prompt, 42)));
     bindNodeDrag(el, n);
     world.appendChild(el);
   });
   applyMapTransform();
+  // 类型过滤图例（含数量）
   const leg = $('mapLayers'); clear(leg);
-  (S.ws.mindmap.layers || []).forEach(l => { const t = ce('span', 'tag', l.index + ' ' + l.name); t.title = l.hint || ''; leg.appendChild(t); });
-  renderInspector();
+  const counts = {}; allNodes.forEach(n => { const k = n.type || 'keypoint'; counts[k] = (counts[k] || 0) + 1; });
+  const mkChip = (id, label, active) => {
+    const c = ce('button', 'map-filter-chip' + (active ? ' active' : ''), label);
+    c.type = 'button';
+    c.addEventListener('click', () => { S.mapFilter = id; renderMap(); });
+    leg.appendChild(c);
+  };
+  mkChip('all', '全部 ' + allNodes.length, filterType === 'all');
+  nodeTypes().forEach(t => { if (counts[t.id]) mkChip(t.id, t.icon + ' ' + t.label + ' ' + counts[t.id], filterType === t.id); });
+  if (filterType !== 'all' || filterStatus) {
+    const info = ce('span', 'map-filter-info', '显示 ' + visible.length + '/' + allNodes.length + ' 节点');
+    leg.appendChild(info);
+  }
+  if (!(S.inspectorDirty && S.inspectorNode === S.selectedNode && S.inspectorNode)) renderInspector();
 }
 function fitMapView() {
   if (!S.ws) return;
@@ -770,10 +854,10 @@ function fitMapView() {
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
   });
-  // 节点卡片约 160×48，四周留出空间，并给画布底部提示条留出余量
-  const boxW = (maxX - minX) + 190, boxH = (maxY - minY) + 66;
+  // 节点卡片约 190×86，四周留出空间，并给画布底部提示条留出余量
+  const boxW = (maxX - minX) + 230, boxH = (maxY - minY) + 100;
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  const z = Math.max(0.45, Math.min(0.95, Math.min((sw * 0.88) / boxW, (sh * 0.78) / boxH)));
+  const z = Math.max(0.42, Math.min(0.92, Math.min((sw * 0.9) / boxW, (sh * 0.8) / boxH)));
   S.zoom = Math.round(z * 100) / 100;
   S.panX = Math.round(-cx * S.zoom);
   S.panY = Math.round(-cy * S.zoom - sh * 0.02);
@@ -801,7 +885,9 @@ function bindNodeDrag(el, n) {
   });
   el.addEventListener('pointerup', async ev => {
     if (!start) return; const moved = start.moved; start = null;
-    S.selectedNode = n.id; if (!moved) { renderMap(); return; }
+    const changed = S.selectedNode !== n.id;
+    S.selectedNode = n.id; if (changed) S.inspectorDirty = false;
+    if (!moved) { renderMap(); return; }
     try {
       const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/patch', 'POST', { x: n.x, y: n.y });
       Object.assign(n, r.node); S.ws.rev = r.rev; S.ws.mindmapVersion = r.mindmapVersion;
@@ -811,47 +897,227 @@ function bindNodeDrag(el, n) {
   el.addEventListener('dblclick', ev => { ev.stopPropagation(); resetMapView(); });
 }
 function resetMapView() { S.rotX = 0; S.rotY = 0; fitMapView(); $('mapRotate').value = 0; $('mapRotY').value = 0; applyMapTransform(); }
+
+function availableToolRules() {
+  const rules = [{ rule: '*', label: '全部工具（*，含外部 MCP 与委托）', title: '不限制，等同智能体白名单 *' }];
+  BUILTIN_TOOLS.forEach(t => rules.push({ rule: t.name, label: t.label + ' · ' + t.name, title: t.desc }));
+  (S.mcpServers || []).forEach(s => (s.tools || []).forEach(t => rules.push({ rule: s.id + '.' + t.name, label: s.name + ' / ' + t.name, title: t.description || '' })));
+  return rules;
+}
+
+function fillToolOptions(serverSel, toolSel, currentTool, currentArgs) {
+  const sid = serverSel.value;
+  clear(toolSel);
+  let opts = [];
+  if (sid === 'builtin') opts = BUILTIN_TOOLS.map(t => ({ name: t.name, label: t.name + ' · ' + t.label }));
+  else {
+    const srv = (S.mcpServers || []).find(s => s.id === sid);
+    opts = ((srv && srv.tools) || []).map(t => ({ name: t.name, label: t.name + (t.description ? ' · ' + snippet(t.description, 30) : '') }));
+  }
+  if (!opts.some(o => o.name === currentTool)) {
+    if (currentTool) opts.unshift({ name: currentTool, label: currentTool + (sid !== 'builtin' ? '（未在服务器工具清单中）' : '') });
+    else if (!opts.length) opts.push({ name: '', label: '（该服务器暂无已发现工具，请先探活/发现）' });
+  }
+  opts.forEach(o => { const el = ce('option', '', o.label); el.value = o.name; if (o.name === currentTool) el.selected = true; toolSel.appendChild(el); });
+}
+
 function renderInspector() {
   const box = $('nodeInspector'); clear(box);
   const n = (S.ws.mindmap.nodes || []).find(x => x.id === S.selectedNode);
   if (!n) {
+    S.inspectorNode = ''; S.inspectorDirty = false;
     const d = ce('div', 'inspector-empty');
     d.appendChild(document.createTextNode('点击画布中的节点'));
     d.appendChild(ce('br'));
-    d.appendChild(ce('span', '', '查看与编辑节点属性'));
+    d.appendChild(ce('span', '', '配置智能体 · 工具白名单 · 参考上下文 · 抓取源'));
     box.appendChild(d); return;
   }
-  const ih = ce('div', 'obs-side-title');
-  ih.appendChild(ce('span', '节点检查器 · ' + n.id));
-  ih.appendChild(ce('small', '', 'NODE'));
+  S.inspectorNode = n.id; S.inspectorDirty = false;
+  const curType = n._draftType || n.type || 'keypoint';
+  const meta = nodeTypeMeta(curType);
+  const ih = ce('div', 'obs-side-title insp-head');
+  ih.appendChild(ce('span', '', (meta.icon || '◆') + ' 节点检查器 · ' + n.id));
+  ih.appendChild(ce('small', '', meta.label.toUpperCase ? meta.label : 'NODE'));
   box.appendChild(ih);
+  if (meta.hint) box.appendChild(ce('div', 'insp-type-hint', meta.hint));
   const groups = S.ws.groups || [];
-  const addField = (label, input) => { const l = ce('label', '', label); l.appendChild(input); box.appendChild(l); };
+  let markDirty = () => { S.inspectorDirty = true; };
+  const addField = (label, input, hint) => {
+    const l = ce('label', 'insp-field');
+    l.appendChild(ce('span', 'insp-label', label));
+    l.appendChild(input);
+    if (hint) l.appendChild(ce('div', 'insp-hint', hint));
+    box.appendChild(l);
+    input.addEventListener('input', markDirty);
+    input.addEventListener('change', markDirty);
+    return input;
+  };
+  const addSection = (title, sub) => {
+    const s = ce('div', 'insp-section');
+    s.appendChild(ce('div', 'insp-section-title', title + (sub ? ' · ' + sub : '')));
+    box.appendChild(s); return s;
+  };
   const title = ce('input', 'inp'); title.value = n.title || ''; addField('标题', title);
-  const status = ce('select', 'inp'); ['pending', 'running', 'waiting', 'done', 'blocked', 'failed'].forEach(s => { const o = ce('option', '', s); o.value = s; if (s === n.status) o.selected = true; status.appendChild(o); }); addField('状态', status);
-  const layer = ce('select', 'inp'); (S.ws.mindmap.layers || []).forEach(l => { const o = ce('option', '', l.index + ' · ' + l.name); o.value = l.index; if (l.index === n.layer) o.selected = true; layer.appendChild(o); }); addField('层（平面调整）', layer);
-  const fp = ce('input', 'inp'); fp.type = 'number'; fp.value = n.layer; addField('层高（Z 附加）', fp);
-  const gsel = ce('select', 'inp'); const g0 = ce('option', '', '（不绑定群）'); g0.value = ''; gsel.appendChild(g0); groups.forEach(g => { const o = ce('option', '', g.name + ' · ' + g.boundNodes.length + ' 节点'); o.value = g.id; if (g.id === n.groupId) o.selected = true; gsel.appendChild(o); }); addField('绑定群（groupId）', gsel);
-  if (n.type === 'system' || n.systemId) { const si = ce('input', 'inp'); si.value = n.systemId || ''; si.disabled = true; addField('systemId', si); }
-  if (n.type === 'choice') { const sel = ce('select', 'inp'); const d = ce('option', '', '未选择'); d.value = ''; sel.appendChild(d); (n.options || []).forEach(op => { const o = ce('option', '', op); o.value = op; if (op === n.selected) o.selected = true; sel.appendChild(o); }); addField('人工 A/B 选择', sel); sel.addEventListener('change', async () => { try { const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/patch', 'POST', { selected: sel.value }); Object.assign(n, r.node); S.ws.rev = r.rev; await upsertNodeLine(n); renderInspector(); renderDoc(); } catch (e) { toast(e.message); } }); }
-  const prompt = ce('textarea'); prompt.value = n.prompt || ''; addField('提示词 / 上下文', prompt);
-  const output = ce('textarea'); output.value = n.output || ''; addField('输出 / 内容', output);
-  const row = ce('div', 'row');
-  const save = ce('button', 'btn btn-primary btn-sm', '保存节点');
-  save.addEventListener('click', async () => {
-    try {
-      const body = { title: title.value, status: status.value, layer: Number(layer.value), z: Number(fp.value) || 0, groupId: gsel.value, prompt: prompt.value, output: output.value };
-      const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/patch', 'POST', body);
-      Object.assign(n, r.node); S.ws.rev = r.rev; S.ws.mindmapVersion = r.mindmapVersion;
-      await upsertNodeLine(n); renderMap(); renderDoc(); toast('已保存并写回文档');
-    } catch (e) { toast('保存失败：' + e.message); }
+  const typeSel = ce('select', 'inp');
+  nodeTypes().forEach(t => { const o = ce('option', '', t.icon + ' ' + t.label); o.value = t.id; if (t.id === curType) o.selected = true; typeSel.appendChild(o); });
+  typeSel.addEventListener('change', () => { n._draftType = typeSel.value; S.inspectorDirty = false; renderInspector(); });
+  addField('节点类型', typeSel);
+  const status = ce('select', 'inp'); ['pending', 'running', 'waiting', 'done', 'blocked', 'failed'].forEach(s => { const o = ce('option', '', statusLabel(s) + ' · ' + s); o.value = s; if (s === (n.status || 'pending')) o.selected = true; status.appendChild(o); }); addField('状态', status);
+  const layer = ce('select', 'inp'); (S.ws.mindmap.layers || []).forEach(l => { const o = ce('option', '', l.index + ' · ' + l.name); o.value = l.index; if (l.index === n.layer) o.selected = true; layer.appendChild(o); }); addField('所属层', layer);
+  const zRow = ce('div', 'insp-row2');
+  const fp = ce('input', 'inp'); fp.type = 'number'; fp.value = n.z || 0;
+  const gsel = ce('select', 'inp'); const g0 = ce('option', '', '（不绑定群）'); g0.value = ''; gsel.appendChild(g0); groups.forEach(g => { const o = ce('option', '', g.name + ' · ' + g.boundNodes.length + ' 节点'); o.value = g.id; if (g.id === n.groupId) o.selected = true; gsel.appendChild(o); });
+  const zWrap = ce('label', 'insp-field'); zWrap.appendChild(ce('span', 'insp-label', 'Z 附加层高')); zWrap.appendChild(fp); zRow.appendChild(zWrap);
+  const gWrap = ce('label', 'insp-field'); gWrap.appendChild(ce('span', 'insp-label', '绑定群')); gWrap.appendChild(gsel); zRow.appendChild(gWrap);
+  box.appendChild(zRow); fp.addEventListener('input', markDirty); gsel.addEventListener('change', markDirty);
+
+  // ---- 智能体 / 运行 / 提示词：绑定平台智能体 + 工具白名单 + 技能 ----
+  let agentSel = null, runtime = null, skill = null, toolsBox = null, toolCustom = null;
+  if (['agent', 'run', 'prompt'].includes(curType)) {
+    addSection('智能体与工具', 'EXECUTE');
+    agentSel = ce('select', 'inp');
+    const none = ce('option', '', S.platformAgents.length ? '（未绑定 · 运行将回退为本地模拟）' : '（暂无平台智能体，请到智能体工作台创建）'); none.value = ''; agentSel.appendChild(none);
+    (S.platformAgents || []).forEach(a => { const p = (S.platformAgents || []).find(x => x.id === a.providerId); const o = ce('option', '', a.name + ' · ' + a.id + ((a.allowedTools && a.allowedTools.length) ? ' · 工具 ' + a.allowedTools.join(',') : '')); o.value = a.id; if (a.id === n.agentId) o.selected = true; agentSel.appendChild(o); });
+    addField('指定智能体', agentSel, '智能体在「智能体工作台」配置模型与系统提示词；这里把节点绑定到它执行。');
+    const row2 = ce('div', 'insp-row2');
+    runtime = ce('input', 'inp'); runtime.value = n.runtime || ''; runtime.placeholder = 'local / gateway';
+    skill = ce('input', 'inp'); skill.value = n.skill || ''; skill.placeholder = 'planner / writer…';
+    const rw = ce('label', 'insp-field'); rw.appendChild(ce('span', 'insp-label', '运行环境')); rw.appendChild(runtime); row2.appendChild(rw);
+    const sw = ce('label', 'insp-field'); sw.appendChild(ce('span', 'insp-label', '技能 / 角色匹配')); sw.appendChild(skill); row2.appendChild(sw);
+    box.appendChild(row2); runtime.addEventListener('input', markDirty); skill.addEventListener('input', markDirty);
+
+    const toolsField = ce('div', 'insp-field');
+    toolsField.appendChild(ce('span', 'insp-label', '节点可用工具（覆盖智能体白名单；不勾选=沿用智能体配置）'));
+    toolsBox = ce('div', 'tool-picker');
+    const selectedTools = Array.isArray(n.tools) ? n.tools : [];
+    const rules = availableToolRules();
+    const listed = new Set(rules.map(r => r.rule));
+    rules.forEach(r => {
+      const lab = ce('label', 'tool-opt'); lab.title = r.title || '';
+      const cb = ce('input'); cb.type = 'checkbox'; cb.value = r.rule; cb.checked = selectedTools.includes(r.rule);
+      cb.addEventListener('change', () => {
+        markDirty();
+        if (r.rule === '*' && cb.checked) toolsBox.querySelectorAll('input[type=checkbox]').forEach(x => { if (x !== cb) x.checked = false; });
+        else if (cb.checked) { const star = toolsBox.querySelector('input[value="*"]'); if (star) star.checked = false; }
+      });
+      lab.appendChild(cb); lab.appendChild(ce('span', '', r.label));
+      toolsBox.appendChild(lab);
+    });
+    const customTools = selectedTools.filter(x => !listed.has(x));
+    toolCustom = ce('input', 'inp'); toolCustom.value = customTools.join(', '); toolCustom.placeholder = '自定义规则，逗号分隔，如 serverID.toolName';
+    toolCustom.addEventListener('input', markDirty);
+    toolsField.appendChild(toolsBox); toolsField.appendChild(toolCustom);
+    toolsField.appendChild(ce('div', 'insp-hint', '内置工具 tm.* 在节点运行时可直接读取项目文档/节点/网页；外部工具格式为“服务器ID.工具名”。'));
+    box.appendChild(toolsField);
+  }
+
+  // ---- 参考上下文与引用来源（所有类型可用，context/fetch/agent 最常用） ----
+  addSection('参考上下文', 'CONTEXT');
+  const ctx = ce('textarea'); ctx.value = n.context || ''; ctx.placeholder = '给智能体的背景资料、约束、参考片段…'; addField('上下文内容', ctx);
+  const sources = ce('textarea'); sources.value = (n.sources || []).join('\n'); sources.placeholder = '每行一个：节点 ID（如 n2）、doc、或 https://…'; addField('引用来源', sources, '节点 ID 会带上该节点的任务与输出；doc 带上项目文档；URL 会在运行时抓取正文。');
+  const refSel = ce('select', 'inp');
+  const r0 = ce('option', '', '＋ 从导图节点引用…'); r0.value = ''; refSel.appendChild(r0);
+  (S.ws.mindmap.nodes || []).forEach(x => { if (x.id === n.id) return; const o = ce('option', '', x.id + ' · ' + x.title + '（' + nodeTypeMeta(x.type).label + '）'); o.value = x.id; refSel.appendChild(o); });
+  refSel.addEventListener('change', () => {
+    if (!refSel.value) return;
+    const cur = sources.value.trim(); const lines = cur ? cur.split(/\n/) : [];
+    if (!lines.includes(refSel.value)) lines.push(refSel.value);
+    sources.value = lines.join('\n'); refSel.value = ''; markDirty();
   });
-  const run = ce('button', 'btn btn-sm', '运行节点');
+  box.appendChild(refSel);
+
+  // ---- 类型专属字段 ----
+  let url = null, fetchMode = null, serverSel = null, toolSel = null, toolArgs = null, configText = null, optionsText = null, sysId = null;
+  if (curType === 'fetch' || n.url) {
+    addSection('抓取源', 'FETCH');
+    url = ce('input', 'inp'); url.value = n.url || ''; url.placeholder = 'https://example.com/article'; addField('URL', url, '运行节点即抓取正文（HTML 自动清洗为纯文本，限制 1MiB）。');
+    fetchMode = ce('select', 'inp'); [['text', 'text · 清洗 HTML 为正文'], ['raw', 'raw · 保留原始响应']].forEach(([v, l]) => { const o = ce('option', '', l); o.value = v; if (v === (n.fetchMode || 'text')) o.selected = true; fetchMode.appendChild(o); }); addField('抓取模式', fetchMode);
+  }
+  if (curType === 'tool') {
+    addSection('工具调用', 'TOOL');
+    serverSel = ce('select', 'inp');
+    const ob = ce('option', '', '内置工具（builtin / tm.*）'); ob.value = 'builtin'; serverSel.appendChild(ob);
+    (S.mcpServers || []).forEach(s => { const o = ce('option', '', s.name + ' · ' + s.id + ' [' + s.status + ']'); o.value = s.id; serverSel.appendChild(o); });
+    const curSid = n.serverId || (String(n.tool || '').startsWith('tm.') ? 'builtin' : 'builtin');
+    if (![...serverSel.options].some(o => o.value === curSid) && curSid) { const o = ce('option', '', curSid + '（已不在服务器列表）'); o.value = curSid; serverSel.appendChild(o); }
+    serverSel.value = curSid;
+    toolSel = ce('select', 'inp');
+    fillToolOptions(serverSel, toolSel, n.tool || '', n.args || {});
+    toolArgs = ce('textarea'); toolArgs.value = JSON.stringify(n.args || {}, null, 2);
+    serverSel.addEventListener('change', () => { markDirty(); fillToolOptions(serverSel, toolSel, '', {}); });
+    addField('工具来源', serverSel, '内置工具无需联网；外部 MCP 工具需先在智能体工作台保存服务器并发现工具。');
+    addField('调用的工具', toolSel);
+    addField('参数 JSON', toolArgs, '传给工具的 arguments 对象，例如 {"limit": 2000}。');
+  }
+  if (curType === 'config' || (n.config && Object.keys(n.config || {}).length)) {
+    addSection('配置项', 'CONFIG');
+    configText = ce('textarea');
+    configText.value = Object.entries(n.config || {}).map(([k, v]) => k + '=' + v).join('\n');
+    configText.placeholder = 'key=value，每行一项，如\nmodel=gpt-4o-mini\nmaxRounds=6';
+    addField('键值配置', configText, '配置节点作为编排说明/参数清单保存，可被引用为参考上下文。');
+  }
+  if (curType === 'choice') {
+    addSection('人工决策', 'CHOICE');
+    optionsText = ce('textarea'); optionsText.value = (n.options || []).join('\n'); optionsText.placeholder = '每行一个候选项';
+    addField('候选项', optionsText);
+    const sel = ce('select', 'inp'); const d = ce('option', '', '未选择'); d.value = ''; sel.appendChild(d); (n.options || []).forEach(op => { const o = ce('option', '', op); o.value = op; if (op === n.selected) o.selected = true; sel.appendChild(o); }); addField('当前选择', sel);
+    sel.addEventListener('change', async () => { try { const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/patch', 'POST', { selected: sel.value }); Object.assign(n, r.node); S.ws.rev = r.rev; await upsertNodeLine(n); renderMap(); renderDoc(); toast('人工选择已保存'); } catch (e) { toast(e.message); } });
+  }
+  if (curType === 'system' || n.systemId) {
+    sysId = ce('input', 'inp'); sysId.value = n.systemId || ''; sysId.disabled = true; addField('systemId', sysId);
+  }
+
+  const prompt = ce('textarea'); prompt.value = n.prompt || ''; prompt.placeholder = '任务提示词 / 约束 / 交付物说明'; addField('提示词 / 任务', prompt);
+  const output = ce('textarea'); output.value = n.output || ''; output.placeholder = '运行结果或人工填写的输出'; output.style.minHeight = '96px'; addField('输出 / 回显内容', output);
+  if (n.lastRunAt) box.appendChild(ce('div', 'muted small', '最近运行：' + n.lastRunAt + (n.lastRunId ? ' · ' + n.lastRunId : '')));
+
+  function collect() {
+    const body = { title: title.value, type: curType, status: status.value, layer: Number(layer.value), z: Number(fp.value) || 0, groupId: gsel.value, prompt: prompt.value, output: output.value, context: ctx.value, sources: sources.value.split(/\n/).map(x => x.trim()).filter(Boolean) };
+    if (agentSel) {
+      body.agentId = agentSel.value; body.runtime = runtime.value.trim(); body.skill = skill.value.trim();
+      let tools = Array.from(toolsBox.querySelectorAll('input[type=checkbox]:checked')).map(x => x.value);
+      if (toolCustom.value.trim()) tools = tools.concat(toolCustom.value.split(/[,\n]/).map(x => x.trim()).filter(Boolean));
+      body.tools = Array.from(new Set(tools));
+    }
+    if (url) { body.url = url.value.trim(); body.fetchMode = fetchMode.value; }
+    if (serverSel) {
+      let args = {}; const raw = toolArgs.value.trim();
+      if (raw) { try { args = JSON.parse(raw); } catch (e) { throw new Error('工具参数不是合法 JSON：' + e.message); } if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('工具参数必须是 JSON 对象'); }
+      body.serverId = serverSel.value === 'builtin' ? 'builtin' : serverSel.value; body.tool = toolSel ? toolSel.value : ''; body.args = args;
+    }
+    if (configText) { const cfg = {}; configText.value.split(/\n/).forEach(ln => { const i = ln.indexOf('='); if (i > 0) cfg[ln.slice(0, i).trim()] = ln.slice(i + 1).trim(); }); body.config = cfg; }
+    if (optionsText) body.options = optionsText.value.split(/\n/).map(x => x.trim()).filter(Boolean);
+    if (sysId) body.systemId = sysId.value;
+    return body;
+  }
+  async function saveNode(showToast) {
+    const body = collect();
+    const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/patch', 'POST', body);
+    delete n._draftType; Object.assign(n, r.node); S.ws.rev = r.rev; S.ws.mindmapVersion = r.mindmapVersion;
+    S.inspectorDirty = false;
+    await upsertNodeLine(n); renderMap(); renderDoc();
+    if (showToast) toast('节点已保存并写回文档');
+    return r;
+  }
+  const row = ce('div', 'row insp-actions');
+  const save = ce('button', 'btn btn-primary btn-sm', '保存节点');
+  save.addEventListener('click', async () => { try { await saveNode(true); } catch (e) { toast('保存失败：' + e.message); } });
+  const runLabels = { agent: '▶ 运行智能体', run: '▶ 运行任务', prompt: '▶ 运行节点', fetch: '↯ 抓取正文', tool: '⚒ 调用工具', context: '▤ 构建上下文' };
+  const runLabel = runLabels[curType] || '▶ 运行节点';
+  const run = ce('button', 'btn btn-sm', runLabel);
+  if (n.status === 'running') { run.disabled = true; run.textContent = '⏳ 运行中…'; }
   run.addEventListener('click', async () => {
     try {
+      await saveNode(false);
+      run.disabled = true; run.textContent = '⏳ 运行中…';
+      toast('正在执行「' + n.title + '」…');
       const r = await api('/api/projects/' + S.pid + '/nodes/' + n.id + '/run', 'POST', {});
-      n.status = 'running'; n.output = r.run.output; await silentReload(); toast('运行记录：' + r.run.status + (r.simulated ? '（本地模拟，未接入真实模型）' : ''));
-    } catch (e) { toast(e.message); }
+      const rec = r.run || {};
+      if (r.ok) toast(r.echoed ? '执行完成，结果已回显到节点' : (r.simulated ? '本地模拟记录（未绑定真实模型/智能体）' : '执行完成'));
+      else toast('执行失败：' + (r.error || rec.error || '未知错误'));
+      S.inspectorDirty = false; S.selectedNode = n.id;
+      await reloadNow();
+    } catch (e) { toast('运行失败：' + e.message); run.disabled = false; run.textContent = runLabel; }
   });
   row.appendChild(save); row.appendChild(run); box.appendChild(row);
   if (n.groupId && n.groupId === S.selectedGroup) box.appendChild(ce('div', 'muted small', '已绑定当前群'));
@@ -968,6 +1234,21 @@ async function addSystemNode(sys) {
 /* ---------------- people ---------------- */
 async function loadPersonas() { try { const r = await api('/api/personas'); S.personas = r.personas || []; } catch (_) {} }
 async function loadTemplates() { try { const r = await api('/api/agent-templates'); S.templates = r.templates || []; } catch (_) {} }
+async function loadMapMeta() {
+  try {
+    const [nt, ag, srv] = await Promise.all([api('/api/node-types'), api('/api/agents'), api('/api/mcp/servers')]);
+    S.nodeTypes = nt.types || NODE_TYPES_FALLBACK;
+    S.platformAgents = ag.agents || [];
+    S.mcpServers = srv.servers || [];
+  } catch (_) { S.nodeTypes = S.nodeTypes.length ? S.nodeTypes : NODE_TYPES_FALLBACK; }
+  const sel = $('newNodeType');
+  if (sel) {
+    const cur = sel.value;
+    clear(sel);
+    nodeTypes().forEach(t => { const o = ce('option', '', t.icon + ' ' + t.label); o.value = t.id; if (t.id === cur) o.selected = true; sel.appendChild(o); });
+    if (!cur) sel.value = 'keypoint';
+  }
+}
 function renderPeople() {
   if (!S.ws) return;
   const pg = $('personaGrid'); clear(pg);
@@ -1106,6 +1387,26 @@ function wire() {
   $('mapStage').addEventListener('pointerdown', e => { if (e.target === $('mapStage') || e.target.classList.contains('map-grid')) { S.selectedNode = ''; renderMap(); } });
   $('btnMapSave').addEventListener('click', async () => { try { const r = await api('/api/projects/' + S.pid + '/mindmap', 'PUT', { baseRev: S.ws.rev, mindmap: S.ws.mindmap }); S.ws.rev = r.rev; S.ws.mindmapVersion = r.mindmapVersion; toast('导图已保存'); } catch (e) { toast('保存失败：' + e.message); } });
   $('btnMapValidate').addEventListener('click', async () => { const r = await api('/api/projects/' + S.pid + '/validate', 'POST', {}); toast(r.ok ? '校验通过：9 层语义与引用一致' : '校验发现问题：' + (r.errors || []).join('；')); });
+  $('mapStatusFilter').addEventListener('change', e => { S.mapStatusFilter = e.target.value; renderMap(); });
+  $('btnAddNode').addEventListener('click', async () => {
+    if (!S.ws) return;
+    const type = $('newNodeType').value || 'keypoint';
+    const meta = nodeTypeMeta(type);
+    const title = prompt('新节点标题（' + meta.icon + ' ' + meta.label + '）', '新' + meta.label);
+    if (title === null) return;
+    const nodes = S.ws.mindmap.nodes || [];
+    const parent = nodes.find(x => x.id === S.selectedNode) || nodes.find(x => x.id === 'n1') || nodes[0];
+    const layer = parent ? Math.min(8, (Number(parent.layer) || 0) + 1) : 0;
+    const body = { type, title: title.trim() || ('新' + meta.label), parentId: parent ? parent.id : '', layer, x: parent ? (Number(parent.x) || 0) + 240 : 0, y: parent ? (Number(parent.y) || 0) + 110 : 0 };
+    try {
+      const r = await api('/api/projects/' + S.pid + '/nodes', 'POST', body);
+      S.selectedNode = r.node.id; S.inspectorDirty = false; S.mapFilter = 'all'; S.mapStatusFilter = ''; $('mapStatusFilter').value = '';
+      await reloadNow();
+      await upsertNodeLine(r.node); renderDoc();
+      fitMapView(); renderMap();
+      toast('已新增' + meta.label + '节点 ' + r.node.id + '，可在右侧配置');
+    } catch (e) { toast('新增节点失败：' + e.message); }
+  });
   // timeline
   $('btnAddHeartbeat').addEventListener('click', async () => { try { await api('/api/projects/' + S.pid + '/heartbeat', 'POST', { kind: 'heartbeat', title: '手动心跳：' + (S.selectedNode || '项目') + ' 状态同步', nodeId: S.selectedNode || '' }); await silentReload(); toast('心跳事件已写入时间轴'); } catch (e) { toast(e.message); } });
   $('btnTl3d').addEventListener('click', () => $('tl3d').classList.toggle('hidden'));
