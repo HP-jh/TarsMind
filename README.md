@@ -23,7 +23,7 @@ go build -o tarsmind ./cmd/tarsmind          # 需要 Go 1.27+（mesh 的 ML-DSA
 ## 功能
 
 - `.tmind` 单文件容器（ZIP：manifest / document.md / mindmap.json / timeline.json / runs.jsonl / word.docx / attachments），带路径穿越与压缩炸弹防护；`tarsmind validate/info/export/import` CLI。
-- 文档：预览/分栏/源码三模式、contenteditable 富文本工具栏、`[[wiki-link]]` 双链、反向链接、标签、大纲、搜索、自动保存、修订历史与恢复；最小 `.docx` 导入/导出（标准库 `archive/zip`，限制已如实标注）。
+- 文档（Obsidian 风格）：编辑/阅读/分栏/源码四模式、居中阅读栏宽、Markdown 快捷输入（`# ` / `- ` / `1. ` / `> ` / `[ ] `）、`Ctrl+S` 保存、`Ctrl+B/I/K`、列表回车续行、Tab 缩进、纯文本粘贴、任务清单、外链/删除线/高亮、`[[wiki-link]]` 双链（编辑时 Ctrl+点击跳转）、反向链接、标签、可跳转大纲与搜索、自动保存不抢焦点、修订历史与恢复；最小 `.docx` 导入/导出（标准库 `archive/zip`，限制已如实标注）。
 - 3D 导图：9 层语义、13 节点故事模板、CSS 3D 变换（无 WebGL/Three.js）、拖动节点、层调整、缩放旋转、双击回正、写回文档、校验、人工 A/B 选择、节点运行。
 - 时间轴：拖动重排、里程碑开关、时间点编辑、心跳事件、3D 滑块展示。
 - 群聊：朋友小群/项目群/智能体协作群；节点绑定群；`/node <id> status=<s>`、`/update <id> 内容`、`/run <id>`、`/choice <id> 选项` 命令经权限校验后更新画布并广播；节点变更、运行、人工选择自动发系统通知；SSE 实时同步，全部变更带 `rev` 与乐观锁（冲突 409）。

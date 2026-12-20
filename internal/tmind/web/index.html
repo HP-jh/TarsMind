@@ -110,9 +110,10 @@
             <div class="obs-breadcrumb">TarsMind Vault <span>/</span> <b id="docProjectName">项目</b> <span>/</span> 文档</div>
             <div class="row obs-note-tools">
               <div class="seg" id="docModes">
-                <button data-mode="preview" class="active">阅读视图</button>
-                <button data-mode="split">分栏</button>
-                <button data-mode="source">源码</button>
+                <button data-mode="edit" class="active" title="所见即所得编辑">编辑</button>
+                <button data-mode="read" title="纯阅读视图，只读">阅读</button>
+                <button data-mode="split" title="左侧 Markdown 源码，右侧实时预览">分栏</button>
+                <button data-mode="source" title="纯 Markdown 源码编辑">源码</button>
               </div>
               <button class="btn btn-sm btn-primary" id="btnDocSave">保存</button>
             </div>
@@ -123,23 +124,28 @@
               <button data-cmd="formatBlock:h2" title="标题 2">H2</button>
               <button data-cmd="formatBlock:h3" title="标题 3">H3</button>
               <span class="tool-sep"></span>
-              <button data-cmd="bold" title="加粗"><b>B</b></button>
-              <button data-cmd="italic" title="斜体"><i>I</i></button>
+              <button data-cmd="bold" title="加粗 (Ctrl+B)"><b>B</b></button>
+              <button data-cmd="italic" title="斜体 (Ctrl+I)"><i>I</i></button>
+              <button data-cmd="strikeThrough" title="删除线"><s>S</s></button>
               <span class="tool-sep"></span>
               <button data-cmd="insertUnorderedList" title="无序列表">• 列表</button>
               <button data-cmd="insertOrderedList" title="有序列表">1. 列表</button>
-              <button data-cmd="formatBlock:blockquote" title="引用">❝ 引用</button>
+              <button data-act="task" title="任务清单 (- [ ])">☐ 任务</button>
+              <button data-cmd="formatBlock:blockquote" title="引用 (输入 > 再按空格)">❝ 引用</button>
               <button data-cmd="formatBlock:pre" title="代码块">代码</button>
               <button data-act="table" title="表格">▦ 表格</button>
-              <button data-act="wiki" title="插入 [[wiki-link]]">↗ 双链</button>
+              <button data-act="wiki" title="插入双链 (Ctrl+K)">↗ 双链</button>
             </div>
           </div>
-          <div class="doc-wrap mode-preview" id="docWrap">
-            <textarea id="docSource" class="doc-source" spellcheck="false" aria-label="Markdown 源码"></textarea>
-            <div id="docPreview" class="doc-preview markdown" contenteditable="true" spellcheck="false" aria-label="富文本预览"></div>
+          <div class="doc-wrap mode-edit" id="docWrap">
+            <textarea id="docSource" class="doc-source" spellcheck="false" aria-label="Markdown 源码" placeholder="在这里写 Markdown…"></textarea>
+            <div id="docPreview" class="doc-preview markdown" contenteditable="true" spellcheck="false" aria-label="富文本编辑器" data-placeholder="开始书写… 输入 #、- 或 > 再按空格可快速排版"></div>
           </div>
           <div class="obs-statusbar">
-            <span class="obs-status-text" id="docState">已加载</span>
+            <div class="obs-status-left">
+              <span class="obs-status-text" id="docState">已加载</span>
+              <span class="obs-save-hint">自动保存 · Ctrl+S 立即保存</span>
+            </div>
             <div class="row">
               <button class="btn btn-sm" id="btnDocxExport">导出 Word</button>
               <label class="btn btn-sm">导入 Word<input type="file" id="fileDocx" accept=".docx" hidden></label>

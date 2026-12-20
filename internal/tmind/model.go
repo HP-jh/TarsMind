@@ -5,7 +5,7 @@ import "time"
 
 const (
 	AppName       = "TarsMind"
-	Version       = "0.3.1"
+	Version       = "0.3.2"
 	Positioning   = "跨客户端跨环境的智能体写作与交互编排软件"
 	FormatName    = "tarsmind"
 	FormatVersion = 1
