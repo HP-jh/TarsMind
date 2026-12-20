@@ -14,7 +14,9 @@ import (
 
 func (s *Server) orgRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/projects/{id}/org", s.hAuthed(s.handleOrgGet))
+	m.HandleFunc("GET /api/org/modes", s.hAuthed(s.handleOrgModes))
 	m.HandleFunc("POST /api/projects/{id}/org/plan", s.hAuthed(s.handleOrgPlan))
+	m.HandleFunc("POST /api/projects/{id}/org/mode", s.hAuthed(s.handleOrgMode))
 	m.HandleFunc("POST /api/projects/{id}/org/approve", s.hAuthed(s.handleOrgApprove))
 	m.HandleFunc("POST /api/projects/{id}/org/cycle", s.hAuthed(s.handleOrgCycle))
 	m.HandleFunc("POST /api/projects/{id}/org/replan", s.hAuthed(s.handleOrgReplan))
@@ -93,12 +95,34 @@ func (s *Server) handleOrgCycle(w http.ResponseWriter, r *http.Request, ident Id
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	org, cyc, err := s.RunOrgCycle(ctx, ident, r.PathValue("id"), in)
+	org, cycles, err := s.RunOrgCycles(ctx, ident, r.PathValue("id"), in)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "org": org, "cycle": cyc})
+	var last *OrgCycle
+	if len(cycles) > 0 {
+		last = cycles[len(cycles)-1]
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "org": org, "cycle": last, "cycles": cycles})
+}
+
+func (s *Server) handleOrgModes(w http.ResponseWriter, r *http.Request, _ Identity) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "modes": orgModePublicList()})
+}
+
+func (s *Server) handleOrgMode(w http.ResponseWriter, r *http.Request, ident Identity) {
+	var in OrgModeRequest
+	if err := decodeBody(r, &in, 16<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	org, err := s.SetOrgMode(ident, r.PathValue("id"), in.Mode, in.ApplyDefaults)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "org": org, "mode": orgModeSpec(orgModeOf(org))})
 }
 
 func (s *Server) handleOrgReplan(w http.ResponseWriter, r *http.Request, ident Identity) {

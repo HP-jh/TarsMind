@@ -315,15 +315,21 @@ func orgAgentRosterPrompt(ps PlatformState, poolIDs []string) string {
 	return b.String()
 }
 
-func buildOrgPlanPrompt(goal, charter, instruction string, roster string, ws *Workspace) string {
+func buildOrgPlanPrompt(goal, charter, instruction string, roster string, ws *Workspace, modeDirective, kbCtx string) string {
 	var b strings.Builder
-	b.WriteString("你是 TarsMind 协作组织的 CEO 智能体。用户只给出一个目标，你要像创业公司 CEO 一样动态组建多部门 AI 组织，并用 Agential OKR 把目标拆成可追踪、可验证、可并行执行的任务链。不要替用户写死所有细节，但第一版计划必须足够完整，能立刻开工。\n\n")
+	b.WriteString("你是 TarsMind 协作组织的 CEO / 幕僚长智能体。用户只给出一个目标，你要按当前协作模式动态组建多部门 AI 组织，并用 Agential OKR 把目标拆成可追踪、可验证、可并行执行的任务链。不要替用户写死所有细节，但第一版计划必须足够完整，能立刻开工。\n\n")
 	b.WriteString("【目标】\n" + strings.TrimSpace(goal) + "\n\n")
 	if strings.TrimSpace(charter) != "" {
 		b.WriteString("【章程/边界/预算】\n" + strings.TrimSpace(charter) + "\n\n")
 	}
 	if strings.TrimSpace(instruction) != "" {
 		b.WriteString("【用户补充要求】\n" + strings.TrimSpace(instruction) + "\n\n")
+	}
+	if strings.TrimSpace(modeDirective) != "" {
+		b.WriteString("【协作模式约束（必须遵守）】\n" + strings.TrimSpace(modeDirective) + "\n\n")
+	}
+	if strings.TrimSpace(kbCtx) != "" {
+		b.WriteString(kbCtx + "\n\n")
 	}
 	b.WriteString("【可用智能体名册（只能使用这些 id）】\n" + roster + "\n")
 	b.WriteString("【项目背景】\n")
@@ -334,7 +340,7 @@ func buildOrgPlanPrompt(goal, charter, instruction string, roster string, ws *Wo
 3. 每个部门 1–2 个 Objective，每个 Objective 带 2–3 个可验证 Key Result（metric 是衡量口径，target 是数字或明确阈值）。
 4. 任务必须可执行、有明确交付物；为每个任务指定 assigneeAgentId、reviewerAgentId（优先选不同的人复核；只有 1 个智能体时可相同）、dependsOn（引用其他任务的 ref）、expectedProof（证据清单，如“Markdown 报告”“对比表”“可运行代码与测试输出”）。
 5. 涉及方向/预算/对外发布等关键选择，把 humanGate 设为 true，并写 decisionQuestion 与 2–3 个 decisionOptions，把决定权留给人。
-6. 任务描述写清输入、做法与验收标准；worker 可以通过共享文件系统（tm.shared_write / tm.shared_read）交接产物。
+6. 任务描述写清输入、做法与验收标准；worker 可以通过共享文件系统（tm.shared_write / tm.shared_read）交接产物，也可以用 tm.kb_search 检索项目知识库；若上面提供了【项目知识库参考】，请把相关来源与引用写进任务描述或预期证据。
 7. 只输出一个 JSON 对象，不要 Markdown 代码围栏，不要额外解释。
 
 【JSON 结构】
@@ -342,7 +348,7 @@ func buildOrgPlanPrompt(goal, charter, instruction string, roster string, ws *Wo
   "summary": "计划摘要（2–3 句）",
   "charter": "组织章程（可选）",
   "departments": [
-    {"name":"研究部","mission":"...","charter":"...","leadAgentId":"agt-xxx","workerAgentIds":["agt-xxx"],"tools":["tm.context","tm.fetch_url"]}
+    {"name":"研究部","mission":"...","charter":"...","leadAgentId":"agt-xxx","workerAgentIds":["agt-xxx"],"tools":["tm.context","tm.fetch_url","tm.kb_search"]}
   ],
   "objectives": [
     {"id":"o1","department":"研究部","title":"...","why":"...","keyResults":[{"title":"...","metric":"...","target":"3"}]}
@@ -741,12 +747,30 @@ func (s *Server) RunOrgPlan(ctx context.Context, ident Identity, pid string, req
 	if err != nil {
 		return nil, err
 	}
+	modeRaw := strings.TrimSpace(req.Mode)
+	if modeRaw == "" && ws.Org != nil {
+		modeRaw = orgModeOf(ws.Org)
+	}
+	mode, modeOK := orgParseMode(modeRaw)
+	if !modeOK {
+		return nil, errors.New("未知协作模式: " + req.Mode + "（可选 co_ceo / human_ceo / ai_ceo / advisor）")
+	}
+	modeSpec := orgModeSpec(mode)
+	autoApprove := modeSpec.DefaultAutoApprove
+	if req.AutoApprove != nil {
+		autoApprove = *req.AutoApprove
+	}
+	autoReplan := modeSpec.DefaultAutoReplan
+	if req.AutoReplan != nil {
+		autoReplan = *req.AutoReplan
+	}
 	p, key, model, err := s.resolveProviderAndKey(ceo.ProviderID, ceo.Model)
 	if err != nil {
 		return nil, err
 	}
 	roster := orgAgentRosterPrompt(s.Platform.Snapshot(), pool)
-	prompt := buildOrgPlanPrompt(req.Goal, req.Charter, req.Instruction, roster, ws)
+	kbCtx := s.kbContextFor(ws, pid, strings.Join([]string{req.Goal, req.Charter, req.Instruction}, "\n"), 6, 3000)
+	prompt := buildOrgPlanPrompt(req.Goal, req.Charter, req.Instruction, roster, ws, modeSpec.PlanDirective, kbCtx)
 	reply, err := callModel(ctx, p, key, model, []LLMMessage{
 		{Role: "system", Content: "你是 TarsMind 协作组织的 CEO 规划智能体。只输出严格合法的 JSON 计划对象，不输出 Markdown 围栏或解释。"},
 		{Role: "user", Content: prompt},
@@ -772,9 +796,11 @@ func (s *Server) RunOrgPlan(ctx context.Context, ident Identity, pid string, req
 	org.TokensIn = in
 	org.TokensOut = out
 	org.CostUSD = round6(cost)
-	org.AutoReplan = req.AutoReplan
-	org.AutoApprove = req.AutoApprove
-	if req.AutoApprove {
+	org.Mode = mode
+	org.ModeChangedAt = Now()
+	org.AutoReplan = autoReplan
+	org.AutoApprove = autoApprove
+	if autoApprove {
 		org.Phase = OrgPhaseActive
 	} else {
 		org.Phase = OrgPhaseAwaiting
@@ -1200,7 +1226,7 @@ func augmentOrgAgent(a PlatformAgent, dept *OrgDepartment) PlatformAgent {
 			a.AllowedTools = append(a.AllowedTools, rule)
 		}
 	}
-	for _, r := range []string{"tm.context", "tm.list_nodes", "tm.doc.read", "tm.shared_list", "tm.shared_read", "tm.shared_write", "tm.org_context"} {
+	for _, r := range []string{"tm.context", "tm.list_nodes", "tm.doc.read", "tm.shared_list", "tm.shared_read", "tm.shared_write", "tm.org_context", "tm.kb_search"} {
 		addRule(r)
 	}
 	if dept != nil {
@@ -1214,12 +1240,17 @@ func augmentOrgAgent(a PlatformAgent, dept *OrgDepartment) PlatformAgent {
 	return a
 }
 
-func buildOrgWorkerPrompt(o *OrgState, t *OrgTask, ob *OrgObjective, dept *OrgDepartment, cycleNum int) string {
+func buildOrgWorkerPrompt(o *OrgState, t *OrgTask, ob *OrgObjective, dept *OrgDepartment, cycleNum int, kbCtx string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "你是 TarsMind 协作组织中的 Worker 智能体，所在部门「%s」。请独立完成分配给你的任务，并交付可验证成果。\n\n", dept.Name)
 	b.WriteString("【组织总目标】\n" + o.Goal + "\n")
 	if strings.TrimSpace(o.Charter) != "" {
 		b.WriteString("【组织章程】\n" + orgSnippet(o.Charter, 1200) + "\n")
+	}
+	modeSpec := orgModeSpec(orgModeOf(o))
+	b.WriteString("【协作模式】" + modeSpec.Name + "：" + modeSpec.WorkerDirective + "\n")
+	if strings.TrimSpace(kbCtx) != "" {
+		b.WriteString("\n" + kbCtx + "\n")
 	}
 	fmt.Fprintf(&b, "\n【部门使命】%s\n", dept.Mission)
 	if strings.TrimSpace(dept.Charter) != "" {
@@ -1497,7 +1528,11 @@ func (s *Server) executeOrgTask(ctx context.Context, ident Identity, pid, cycleI
 	sessionID := fmt.Sprintf("org:%s:%s:%s:a%d", pid, cycleID, taskID, attempt)
 	runCtx, cancel := context.WithCancel(context.WithValue(context.WithValue(ctx, optimizeRoundsKey, 8), orgTaskCtxKey{}, taskID))
 	defer cancel()
-	prompt := buildOrgWorkerPrompt(org, t, ob, dept, cycleNum)
+	kbCtx := ""
+	if wsNow, ok := s.Store.SnapshotWorkspace(pid); ok {
+		kbCtx = s.kbContextFor(wsNow, pid, strings.Join([]string{t.Title, t.Description, dept.Name, dept.Mission}, "\n"), 4, 2200)
+	}
+	prompt := buildOrgWorkerPrompt(org, t, ob, dept, cycleNum, kbCtx)
 	res, runErr := s.runAgentSpec(runCtx, ident, agentCopy, sessionID, prompt, pid)
 	if runErr != nil {
 		msg := "执行失败: " + runErr.Error()
@@ -1929,6 +1964,101 @@ func (s *Server) RunOrgCycle(ctx context.Context, ident Identity, pid string, re
 	return finalOrg, cy, nil
 }
 
+// orgHasAutoRunnable 判断组织是否还有可自动继续推进的就绪任务（没有待决人工关口/决策）。
+func orgHasAutoRunnable(o *OrgState) bool {
+	if o == nil || o.Running || o.Phase != OrgPhaseActive {
+		return false
+	}
+	for _, d := range o.Decisions {
+		if d.Status == "pending" {
+			return false
+		}
+	}
+	for i := range o.Tasks {
+		t := &o.Tasks[i]
+		if t.Status == OrgTaskNeedsHuman {
+			return false
+		}
+		if t.Status != OrgTaskReady && t.Status != OrgTaskPending {
+			continue
+		}
+		if !orgDependsSatisfied(o, t) {
+			continue
+		}
+		if t.HumanGate && strings.TrimSpace(t.DecisionNote) == "" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// RunOrgCycles 运行一轮周期，或在 AutoContinue 开启时由 AI CEO 自动连续推进若干轮（仅 ai_ceo 模式）。
+// 遇人工关口、失败、暂停、完成或没有就绪任务立即停止；每轮仍各自生成周期前快照。
+func (s *Server) RunOrgCycles(ctx context.Context, ident Identity, pid string, req OrgCycleRequest) (*OrgState, []*OrgCycle, error) {
+	if !req.AutoContinue {
+		org, cyc, err := s.RunOrgCycle(ctx, ident, pid, req)
+		if err != nil {
+			return nil, nil, err
+		}
+		return org, []*OrgCycle{cyc}, nil
+	}
+	if !CanWrite(ident.Role) {
+		return nil, nil, &ErrForbidden{ident.Role, "自动推进协作周期"}
+	}
+	org, err := s.Store.GetOrg(pid)
+	if err != nil {
+		return nil, nil, err
+	}
+	sp := orgModeSpec(orgModeOf(org))
+	if !sp.AutoRunAllowed {
+		return nil, nil, errors.New("当前协作模式「" + sp.Name + "」不支持自动连续推进；只有 AI CEO 自主经营模式可一键连续推进")
+	}
+	max := req.MaxCycles
+	if max <= 0 {
+		max = sp.MaxAutoCycles
+	}
+	if max <= 0 {
+		max = 3
+	}
+	if max > 5 {
+		max = 5
+	}
+	var cycles []*OrgCycle
+	var last *OrgState
+	for i := 0; i < max; i++ {
+		if i > 0 {
+			cur, gerr := s.Store.GetOrg(pid)
+			if gerr != nil || !orgHasAutoRunnable(cur) {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		o, cyc, rerr := s.RunOrgCycle(ctx, ident, pid, OrgCycleRequest{Parallel: req.Parallel, Instruction: req.Instruction})
+		if rerr != nil {
+			if len(cycles) == 0 {
+				return nil, nil, rerr
+			}
+			break
+		}
+		last = o
+		cycles = append(cycles, cyc)
+		if cyc == nil || cyc.NeedsHuman > 0 || cyc.Failed > 0 {
+			break
+		}
+		if o == nil || o.Phase != OrgPhaseActive || o.Running {
+			break
+		}
+	}
+	if last == nil {
+		return nil, nil, errors.New("没有运行任何周期")
+	}
+	s.Store.Audit(ident, "org.auto_cycles", pid, fmt.Sprintf("轮数=%d", len(cycles)), true)
+	return last, cycles, nil
+}
+
 func findOrgCycle(o *OrgState, id string) *OrgCycle {
 	if o == nil {
 		return nil
@@ -1944,12 +2074,18 @@ func findOrgCycle(o *OrgState, id string) *OrgCycle {
 
 // ---------- CEO 复盘（Agential OKR 闭环） ----------
 
-func (o *OrgState) replanPromptBody(instruction, roster string) string {
+func (o *OrgState) replanPromptBody(instruction, roster, modeDirective, kbCtx string) string {
 	var b strings.Builder
-	b.WriteString("你是 TarsMind 协作组织的 CEO 智能体，现在进行一次周期复盘（Agential OKR 闭环）。你要根据目标、OKR 进度、任务结果/失败原因、人工决策与最新人类指令，决定下一轮要追加哪些任务、是否重试或阻塞某些任务。不要重复已完成的工作，不要直接宣称未验证的成果。\n\n")
+	b.WriteString("你是 TarsMind 协作组织的 CEO / 幕僚长智能体，现在进行一次周期复盘（Agential OKR 闭环）。你要根据目标、OKR 进度、任务结果/失败原因、人工决策与最新人类指令，决定下一轮要追加哪些任务、是否重试或阻塞某些任务。不要重复已完成的工作，不要直接宣称未验证的成果。\n\n")
 	b.WriteString("【总目标】\n" + o.Goal + "\n\n")
 	if strings.TrimSpace(o.Charter) != "" {
 		b.WriteString("【组织章程】\n" + orgSnippet(o.Charter, 1200) + "\n\n")
+	}
+	if strings.TrimSpace(modeDirective) != "" {
+		b.WriteString("【协作模式约束（必须遵守）】\n" + modeDirective + "\n\n")
+	}
+	if strings.TrimSpace(kbCtx) != "" {
+		b.WriteString(kbCtx + "\n\n")
 	}
 	b.WriteString("【当前组织】\n")
 	for _, d := range o.Departments {
@@ -2274,7 +2410,12 @@ func (s *Server) runOrgReplanInternal(ctx context.Context, ident Identity, pid, 
 	}
 	ps := s.Platform.Snapshot()
 	roster := orgAgentRosterPrompt(ps, org.AgentPool)
-	prompt := org.replanPromptBody(instruction, roster)
+	modeSpec := orgModeSpec(orgModeOf(org))
+	kbCtx := ""
+	if wsNow, ok := s.Store.SnapshotWorkspace(pid); ok {
+		kbCtx = s.kbContextFor(wsNow, pid, strings.Join([]string{org.Goal, instruction}, "\n"), 5, 2400)
+	}
+	prompt := org.replanPromptBody(instruction, roster, modeSpec.ReplanDirective, kbCtx)
 	reply, err := callModel(ctx, p, key, model, []LLMMessage{
 		{Role: "system", Content: "你是 TarsMind 协作组织的 CEO 智能体，正在做周期复盘。只输出严格合法的 JSON。"},
 		{Role: "user", Content: prompt},

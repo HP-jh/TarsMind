@@ -94,6 +94,7 @@ type Workspace struct {
 	SystemNodes     []string             `json:"systemNodes,omitempty"`
 	MapSnapshots    []MapSnapshot        `json:"mapSnapshots,omitempty"`
 	Org             *OrgState            `json:"org,omitempty"`
+	KB              *KnowledgeBase       `json:"kb,omitempty"`
 	CreatedAt       string               `json:"createdAt"`
 	UpdatedAt       string               `json:"updatedAt"`
 }
@@ -115,7 +116,7 @@ func (w *Workspace) Snapshot() map[string]interface{} {
 		"runs": nonNilRuns(w.Runs), "groups": nonNilGroups(w.Groups), "messages": w.Messages,
 		"revisions": recentRevisions(w.Revisions, 60), "agents": nonNilAgents(w.Agents),
 		"connectors": w.Connectors, "personaId": w.PersonaID, "updatedAt": w.UpdatedAt,
-		"mapSnapshots": metas, "org": w.Org,
+		"mapSnapshots": metas, "org": w.Org, "kb": kbSnapshotLite(w),
 	}
 }
 

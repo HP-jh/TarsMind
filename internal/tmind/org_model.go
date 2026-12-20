@@ -37,13 +37,15 @@ const (
 
 type OrgState struct {
 	Version        int               `json:"version"`
+	Mode           string            `json:"mode,omitempty"` // v0.7.0 协作模式：co_ceo / human_ceo / ai_ceo / advisor
+	ModeChangedAt  string            `json:"modeChangedAt,omitempty"`
 	Goal           string            `json:"goal"`
 	Charter        string            `json:"charter,omitempty"`
 	Phase          string            `json:"phase"`
 	CeoAgentID     string            `json:"ceoAgentId"`
 	AgentPool      []string          `json:"agentPool"`
 	AutoReplan     bool              `json:"autoReplan"`
-	AutoApprove    bool              `json:"autoApprove,omitempty"`
+	AutoApprove    bool              `json:"autoApprove"`
 	Running        bool              `json:"running,omitempty"`
 	ActiveCycleID  string            `json:"activeCycleId,omitempty"`
 	CycleCount     int               `json:"cycleCount"`
@@ -227,17 +229,25 @@ type OrgScorecard struct {
 // OrgPlanRequest 是 POST /api/projects/{id}/org/plan 的请求体。
 type OrgPlanRequest struct {
 	Goal        string   `json:"goal"`
+	Mode        string   `json:"mode,omitempty"` // 协作模式；不传时沿用现有组织模式或默认 co_ceo
 	CeoAgentID  string   `json:"ceoAgentId"`
 	AgentIDs    []string `json:"agentIds"`
 	Instruction string   `json:"instruction"`
-	AutoApprove bool     `json:"autoApprove"`
-	AutoReplan  bool     `json:"autoReplan"`
+	AutoApprove *bool    `json:"autoApprove,omitempty"` // 不传时按协作模式默认值
+	AutoReplan  *bool    `json:"autoReplan,omitempty"`
 	Charter     string   `json:"charter"`
 }
 
 type OrgCycleRequest struct {
-	Parallel    int    `json:"parallel"`
-	Instruction string `json:"instruction"`
+	Parallel     int    `json:"parallel"`
+	Instruction  string `json:"instruction"`
+	AutoContinue bool   `json:"autoContinue,omitempty"` // AI CEO 自动连续推进（最多 MaxCycles 轮）
+	MaxCycles    int    `json:"maxCycles,omitempty"`
+}
+
+type OrgModeRequest struct {
+	Mode          string `json:"mode"`
+	ApplyDefaults *bool  `json:"applyDefaults,omitempty"`
 }
 
 type OrgReplanRequest struct {

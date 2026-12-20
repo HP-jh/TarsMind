@@ -533,24 +533,24 @@ func TestOrgAutoReplanDirectivePauseTakeover(t *testing.T) {
 func TestOrgMCPToolsAndBuiltinTools(t *testing.T) {
 	srv, ts, pid, a, b, _ := orgTestSetup(t)
 
-	// 内置工具 13 个
+	// 内置工具 14 个（v0.7.0 新增 tm.kb_search）
 	defs := builtinToolDefs()
-	if len(defs) != 13 {
-		t.Fatalf("builtin tools=%d, want 13", len(defs))
+	if len(defs) != 14 {
+		t.Fatalf("builtin tools=%d, want 14", len(defs))
 	}
 	names := map[string]bool{}
 	for _, d := range defs {
 		names[d.Name] = true
 	}
-	for _, want := range []string{"tm.org_context", "tm.shared_list", "tm.shared_read", "tm.shared_write"} {
+	for _, want := range []string{"tm.org_context", "tm.shared_list", "tm.shared_read", "tm.shared_write", "tm.kb_search"} {
 		if !names[want] {
 			t.Fatalf("missing builtin tool %s", want)
 		}
 	}
-	// MCP 工具 30 个
+	// MCP 工具 35 个（v0.7.0 新增 org_mode + 4 个 kb 工具）
 	mcpTools := builtinMCPTools()
-	if len(mcpTools) != 30 {
-		t.Fatalf("mcp tools=%d, want 30", len(mcpTools))
+	if len(mcpTools) != 35 {
+		t.Fatalf("mcp tools=%d, want 35", len(mcpTools))
 	}
 
 	// 通过 MCP 协议: tools/list 包含 org 工具
@@ -573,7 +573,7 @@ func TestOrgMCPToolsAndBuiltinTools(t *testing.T) {
 	if res == nil {
 		t.Fatalf("tools/list failed: %v", env)
 	}
-	if len(res["tools"].([]interface{})) != 30 {
+	if len(res["tools"].([]interface{})) != 35 {
 		t.Fatalf("mcp tools/list count=%d", len(res["tools"].([]interface{})))
 	}
 	// MCP 调用 org_plan → org_get

@@ -848,18 +848,24 @@ func builtinMCPTools() []map[string]interface{} {
 		{"name": "tarsmind_org_get", "description": "读取项目协作组织：目标、阶段、部门、Agential OKR、任务、人工决策/指令、共享产物、VPTD 记分卡", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"},
 		}, "projectId")},
-		{"name": "tarsmind_org_plan", "description": "让 CEO 智能体根据目标动态规划协作组织（部门/OKR/任务链）；默认停在待审批，由人类审批后再执行", "inputSchema": obj(map[string]interface{}{
+		{"name": "tarsmind_org_plan", "description": "让 CEO 智能体按协作模式规划协作组织（部门/OKR/任务链）：co_ceo 人机联合 CEO / human_ceo 人类 CEO 主持 / ai_ceo AI CEO 自主经营 / advisor AI 幕僚顾问；不传 autoApprove/autoReplan 时使用模式默认值", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"}, "goal": map[string]interface{}{"type": "string"},
+			"mode":       map[string]interface{}{"type": "string", "enum": []string{"co_ceo", "human_ceo", "ai_ceo", "advisor"}},
 			"ceoAgentId": map[string]interface{}{"type": "string"}, "agentIds": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 			"instruction": map[string]interface{}{"type": "string"}, "charter": map[string]interface{}{"type": "string"},
 			"autoApprove": map[string]interface{}{"type": "boolean"}, "autoReplan": map[string]interface{}{"type": "boolean"},
 		}, "projectId", "goal")},
+		{"name": "tarsmind_org_mode", "description": "切换协作组织模式（co_ceo / human_ceo / ai_ceo / advisor），并按新模式默认值调整审批与自动复盘策略（可传 applyDefaults=false 保留原开关）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "mode": map[string]interface{}{"type": "string", "enum": []string{"co_ceo", "human_ceo", "ai_ceo", "advisor"}},
+			"applyDefaults": map[string]interface{}{"type": "boolean"},
+		}, "projectId", "mode")},
 		{"name": "tarsmind_org_approve", "description": "人类审批通过协作组织计划，使其进入执行阶段", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"},
 		}, "projectId")},
-		{"name": "tarsmind_org_cycle", "description": "运行一轮协作周期：并行执行依赖就绪任务（上下文隔离 Worker）、写共享产物、独立复核/自动校验、人类关口转待决策、VPTD 记分卡，并自动同步导图", "inputSchema": obj(map[string]interface{}{
+		{"name": "tarsmind_org_cycle", "description": "运行一轮协作周期：并行执行依赖就绪任务（上下文隔离 Worker）、写共享产物、独立复核/自动校验、人类关口转待决策、VPTD 记分卡，并自动同步导图；ai_ceo 模式可传 autoContinue=true 自动连续推进（遇人工关口/失败/暂停即停）", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"}, "parallel": map[string]interface{}{"type": "number"},
-			"instruction": map[string]interface{}{"type": "string"},
+			"instruction":  map[string]interface{}{"type": "string"},
+			"autoContinue": map[string]interface{}{"type": "boolean"}, "maxCycles": map[string]interface{}{"type": "number"},
 		}, "projectId")},
 		{"name": "tarsmind_org_replan", "description": "让 CEO 智能体复盘并追加/调整任务（可带人类指令），形成 Agential OKR 闭环", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"}, "instruction": map[string]interface{}{"type": "string"},
@@ -879,6 +885,20 @@ func builtinMCPTools() []map[string]interface{} {
 			"projectId": map[string]interface{}{"type": "string"},
 		}, "projectId")},
 		{"name": "tarsmind_org_resume", "description": "恢复已暂停的协作组织", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		// ---- 项目知识库（v0.7.0，与协作组织融合）----
+		{"name": "tarsmind_kb_get", "description": "读取项目知识库概览：内置来源（项目文档/思维导图/共享产物）+ 用户来源、文档数/分块数/融合开关", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_kb_search", "description": "检索项目知识库，返回带来源/块号/[KB:来源#序号] 引用标签的命中片段；协作组织规划、Worker 与复盘会自动融合命中内容", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "query": map[string]interface{}{"type": "string"}, "topK": map[string]interface{}{"type": "number"},
+		}, "projectId", "query")},
+		{"name": "tarsmind_kb_add", "description": "向项目知识库添加来源：kind=note（name/content）、file（path 本地文本文件）或 folder（path 本地目录，自动索引常见文本文件并跳过隐藏目录/密钥/二进制）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "kind": map[string]interface{}{"type": "string", "enum": []string{"note", "file", "folder"}},
+			"name": map[string]interface{}{"type": "string"}, "path": map[string]interface{}{"type": "string"}, "content": map[string]interface{}{"type": "string"},
+		}, "projectId", "kind")},
+		{"name": "tarsmind_kb_reindex", "description": "重建项目知识库中用户来源（文件/目录/笔记）的索引，保留失败来源的旧索引并记录错误", "inputSchema": obj(map[string]interface{}{
 			"projectId": map[string]interface{}{"type": "string"},
 		}, "projectId")},
 	}
@@ -985,7 +1005,8 @@ func (s *Server) handleMCPProtocol(w http.ResponseWriter, r *http.Request) {
 			respond(mcpTextResult(string(b), !run.OK), "")
 		case "tarsmind_node_types", "tarsmind_nodes_list", "tarsmind_node_get", "tarsmind_node_create", "tarsmind_node_patch", "tarsmind_node_run", "tarsmind_context", "tarsmind_fetch_url", "tarsmind_tools_catalog",
 			"tarsmind_map_test", "tarsmind_map_snapshots", "tarsmind_map_snapshot", "tarsmind_map_rollback", "tarsmind_map_apply", "tarsmind_map_optimize",
-			"tarsmind_org_get", "tarsmind_org_plan", "tarsmind_org_approve", "tarsmind_org_cycle", "tarsmind_org_replan", "tarsmind_org_directive", "tarsmind_org_decide", "tarsmind_org_task_update", "tarsmind_org_pause", "tarsmind_org_resume":
+			"tarsmind_org_get", "tarsmind_org_plan", "tarsmind_org_mode", "tarsmind_org_approve", "tarsmind_org_cycle", "tarsmind_org_replan", "tarsmind_org_directive", "tarsmind_org_decide", "tarsmind_org_task_update", "tarsmind_org_pause", "tarsmind_org_resume",
+			"tarsmind_kb_get", "tarsmind_kb_search", "tarsmind_kb_add", "tarsmind_kb_reindex":
 			text, isErr := s.mcpNodeTool(r.Context(), ident, name, args)
 			respond(mcpTextResult(text, isErr), "")
 		default:

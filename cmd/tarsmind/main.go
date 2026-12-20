@@ -40,14 +40,19 @@ func usage() {
   tarsmind rollback  --project ID --snapshot ID [--no-doc]
   tarsmind optimize  --project ID [--agent ID] [--instruction TEXT] [--no-auto-rollback]
   tarsmind org       --project ID
-  tarsmind org-plan  --project ID --goal TEXT [--ceo ID] [--agents a,b] [--charter TEXT] [--instruction TEXT] [--auto-approve] [--auto-replan]
+  tarsmind org-plan  --project ID --goal TEXT [--mode co_ceo|human_ceo|ai_ceo|advisor] [--ceo ID] [--agents a,b] [--charter TEXT] [--instruction TEXT] [--auto-approve] [--auto-replan]
+  tarsmind org-mode  --project ID --mode co_ceo|human_ceo|ai_ceo|advisor
   tarsmind org-approve --project ID
-  tarsmind org-cycle --project ID [--parallel N] [--instruction TEXT]
+  tarsmind org-cycle --project ID [--parallel N] [--instruction TEXT] [--auto-continue] [--max-cycles N]
   tarsmind org-replan --project ID [--instruction TEXT]
   tarsmind org-directive --project ID --text TEXT
   tarsmind org-decide --project ID (--decision ID | --task ID) --choice TEXT [--note TEXT]
   tarsmind org-task-update --project ID --task ID --json '{"priority":1,"assigneeAgentId":"agt-..."}'
   tarsmind org-pause / org-resume --project ID
+  tarsmind kb        --project ID
+  tarsmind kb-search --project ID --query TEXT [--top-k N]
+  tarsmind kb-add    --project ID --kind note|file|folder [--name TEXT] [--path PATH] [--content TEXT]
+  tarsmind kb-reindex --project ID
   tarsmind version
 `)
 }
@@ -92,6 +97,16 @@ func main() {
 		os.Exit(cmdOptimize(args))
 	case "org":
 		os.Exit(cmdOrgSimple(args, "tarsmind_org_get", "org"))
+	case "org-mode":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_mode", "org-mode"))
+	case "kb":
+		os.Exit(cmdOrgSimple(args, "tarsmind_kb_get", "kb"))
+	case "kb-search":
+		os.Exit(cmdOrgSimple(args, "tarsmind_kb_search", "kb-search"))
+	case "kb-add":
+		os.Exit(cmdOrgSimple(args, "tarsmind_kb_add", "kb-add"))
+	case "kb-reindex":
+		os.Exit(cmdOrgSimple(args, "tarsmind_kb_reindex", "kb-reindex"))
 	case "org-approve":
 		os.Exit(cmdOrgSimple(args, "tarsmind_org_approve", "org-approve"))
 	case "org-cycle":
@@ -280,6 +295,9 @@ func cmdServe(args []string) int {
 		_ = srv.Mesh.SetDiscoveryPort(*meshPort)
 	}
 	if *addr != "" {
+		srv.LocalURL = "http://" + *addr
+	}
+	if *addr != "" {
 		srv.Mesh.SetIdentity("", "", "http://"+*addr, "", "", -1)
 	}
 	url := "http://" + *addr + "/"
@@ -386,6 +404,24 @@ func parseToolCLI(args []string) (*toolCLI, error) {
 			o.kv["autoReplan"] = "true"
 		case "--parallel":
 			o.kv["parallel"], err = next()
+		case "--mode":
+			o.kv["mode"], err = next()
+		case "--auto-continue":
+			o.kv["autoContinue"] = "true"
+		case "--max-cycles":
+			o.kv["maxCycles"], err = next()
+		case "--kind":
+			o.kv["kind"], err = next()
+		case "--name":
+			o.kv["name"], err = next()
+		case "--path":
+			o.kv["path"], err = next()
+		case "--content":
+			o.kv["content"], err = next()
+		case "--query":
+			o.kv["query"], err = next()
+		case "--top-k":
+			o.kv["topK"], err = next()
 		case "--text":
 			o.kv["text"], err = next()
 		case "--decision":
@@ -750,15 +786,15 @@ func cmdOrgSimple(args []string, tool, label string) int {
 	if o.instruction != "" {
 		argsMap["instruction"] = o.instruction
 	}
-	for _, k := range []string{"goal", "text", "choice", "decisionId", "taskId", "note", "charter", "ceoAgentId", "autoApprove", "autoReplan", "parallel"} {
+	for _, k := range []string{"goal", "text", "choice", "decisionId", "taskId", "note", "charter", "ceoAgentId", "autoApprove", "autoReplan", "parallel", "mode", "autoContinue", "maxCycles", "kind", "name", "path", "content", "query", "topK"} {
 		if v, ok := o.kv[k]; ok {
 			switch k {
-			case "autoApprove", "autoReplan":
+			case "autoApprove", "autoReplan", "autoContinue":
 				argsMap[k] = strings.EqualFold(v, "true")
-			case "parallel":
+			case "parallel", "maxCycles", "topK":
 				var n int
 				if json.Unmarshal([]byte(v), &n) == nil {
-					argsMap["parallel"] = n
+					argsMap[k] = n
 				}
 			default:
 				argsMap[k] = v

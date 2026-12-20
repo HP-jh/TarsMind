@@ -29,6 +29,8 @@ type Server struct {
 	Gateway  string // 已连接或探测中的网关地址
 	Version  string
 	Personas []Persona
+	DataDir  string // 数据目录（用于写入 OpenClaw 桥接令牌等本机凭据文件）
+	LocalURL string // 本机监听地址（如 http://127.0.0.1:18892），供 OpenClaw / 助手 MCP 配置使用
 	mux      *http.ServeMux
 	orgMu    sync.Mutex // 协作组织规划/周期/复盘运行锁
 }
@@ -74,7 +76,7 @@ func NewServer(dataDir, token, gatewayURL string) (*Server, error) {
 		}
 		return ""
 	}
-	s := &Server{Store: st, Mesh: meshSvc, Platform: plat, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
+	s := &Server{Store: st, Mesh: meshSvc, Platform: plat, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas(), DataDir: dataDir, LocalURL: "http://127.0.0.1:18892"}
 	s.routes()
 	return s, nil
 }
@@ -181,6 +183,8 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/projects/{id}/connectors/{cid}", s.hAuthed(s.handleConnectorDelete))
 	m.HandleFunc("GET /api/projects/{id}/events", s.hAuthed(s.handleSSE))
 	s.orgRoutes(m)
+	s.kbRoutes(m)
+	s.openclawRoutes(m)
 	s.platformRoutes(m)
 
 	sub, _ := fs.Sub(webFS, "web")

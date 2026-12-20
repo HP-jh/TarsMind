@@ -44,6 +44,8 @@
         <button class="side-tab" data-tab="artifacts"><span class="st-ico">▤</span><span>共享产物</span><span class="st-badge" id="badgeArtifacts"></span></button>
         <button class="side-tab" data-tab="score"><span class="st-ico">▥</span><span>VPTD 记分卡</span></button>
         <button class="side-tab" data-tab="cycles"><span class="st-ico">◷</span><span>周期历史</span></button>
+        <button class="side-tab" data-tab="kb"><span class="st-ico">▥</span><span>知识库融合</span><span class="st-badge" id="badgeKb"></span></button>
+        <button class="side-tab" data-tab="integrations"><span class="st-ico">◈</span><span>集成中心</span><span class="st-badge" id="badgeIntegrations"></span></button>
       </nav>
     </div>
     <div class="side-block side-mini" id="sideMini">
@@ -65,9 +67,9 @@
     <!-- 空白态 / 目标向导 -->
     <section id="wizardSection" class="wizard hidden">
       <div class="wizard-hero">
-        <div class="hero-badge">✦ 目标驱动 · 多智能体 · 人机共治</div>
-        <h1>你只设目标，<span class="grad">组织自己长出来</span></h1>
-        <p class="hero-sub">CEO 智能体把目标拆成动态部门、Agential OKR 与可验证任务链；Worker 在隔离上下文里并行执行并提交共享产物；你只在关键里程碑看证据、拍板与下指令。</p>
+        <div class="hero-badge">✦ 目标驱动 · 多智能体 · 人机共治 v0.7</div>
+        <h1>你定协作模式，<span class="grad">组织自己长出来</span></h1>
+        <p class="hero-sub">从「人类 CEO 主持」到「人机联合 CEO」「AI CEO 自主经营」「AI 幕僚顾问」，任选一种协作模式；AI 融合项目知识库把目标拆成动态部门、Agential OKR 与可验证任务链，Worker 在隔离上下文里并行执行并提交共享产物。还可自动发现本机 OpenClaw 与直连当前助手。</p>
         <div class="hero-flow">
           <div class="flow-step"><b>1</b><span>写清目标</span></div>
           <i>→</i>
@@ -89,6 +91,11 @@
             当前还没有配置任何智能体。请先到 <a href="/agent.html" class="inline-link">智能体工作台</a> 接入模型提供商并创建至少 1 个智能体（建议 2–3 个，分别担任 CEO、研究员、工程/审校）。
           </div>
           <div class="form">
+            <div class="field">
+              <span class="field-label">协作模式 <em>*</em></span>
+              <div id="wModes" class="mode-picker" role="radiogroup" aria-label="协作模式"></div>
+              <span class="field-hint" id="wModeHint">选择谁定战略、谁拍板、AI 自主到什么程度；模式会真实改变规划提示词、默认审批/复盘与可用操作。</span>
+            </div>
             <label class="field">
               <span class="field-label">目标 <em>*</em></span>
               <textarea id="wGoal" rows="4" maxlength="4000" placeholder="例如：为 TarsMind 做一次跨客户端智能体协作方案调研，产出一份可落地的技术选型报告与两周实施清单。"></textarea>
@@ -114,6 +121,16 @@
               <span class="field-label">组织章程 / 边界（可选）</span>
               <textarea id="wCharter" rows="2" maxlength="1500" placeholder="例如：所有结论必须附来源；不虚构数据；涉及发布或预算的决策由人类拍板。"></textarea>
             </label>
+            <div class="kb-fusion-box">
+              <label class="check strong"><input type="checkbox" id="wKbEnabled" checked> 融合项目知识库（自动注入 CEO 规划、Worker 任务上下文与 CEO 复盘）</label>
+              <div class="kb-auto-row" id="wKbAutoRow">
+                <label class="check"><input type="checkbox" id="wKbDoc" checked> 项目文档</label>
+                <label class="check"><input type="checkbox" id="wKbMindmap" checked> 思维导图</label>
+                <label class="check"><input type="checkbox" id="wKbShared" checked> 共享产物</label>
+                <span class="muted small" id="wKbStats">正在统计知识库…</span>
+              </div>
+              <span class="field-hint">规划完成后，可在「知识库融合」页签继续添加笔记、本地文件或 Obsidian 等目录，Worker 也能用 <code>tm.kb_search</code> 检索并标注 <code>[KB:来源#序号]</code>。</span>
+            </div>
             <div class="checks-row">
               <label class="check"><input type="checkbox" id="wAutoApprove"> 自动批准计划（跳过人工审批，直接开工）</label>
               <label class="check"><input type="checkbox" id="wAutoReplan"> 每轮周期后自动让 CEO 复盘并追加任务</label>
@@ -136,9 +153,13 @@
               <li><b>自动同步导图 + 快照</b><span>每轮周期前自动快照，组织与导图投影可一起回滚。</span></li>
             </ul>
           </div>
+          <div class="card tip-card" id="wizardIntegration">
+            <h3>◈ OpenClaw 与当前助手直连</h3>
+            <div id="wizardIntegrationBody" class="wizard-integration-body"><span class="muted small">正在发现本机 OpenClaw 与集成状态…</span></div>
+          </div>
           <div class="card tip-card subtle">
             <h3>外部客户端也能调用</h3>
-            <p class="muted small">MCP 工具 <code>tarsmind_org_plan</code>、<code>tarsmind_org_cycle</code>、<code>tarsmind_org_decide</code> 与 CLI <code>tarsmind org-plan</code> / <code>tarsmind org-cycle</code> 均可直接驱动同一套组织状态。</p>
+            <p class="muted small">MCP 工具 <code>tarsmind_org_plan</code>、<code>tarsmind_org_mode</code>、<code>tarsmind_kb_search</code> 与 CLI <code>tarsmind org-plan</code> / <code>tarsmind kb-search</code> 均可直接驱动同一套组织与知识库状态。</p>
           </div>
         </div>
       </div>
@@ -160,6 +181,8 @@
         <button class="tab-btn" data-tab="artifacts">共享产物</button>
         <button class="tab-btn" data-tab="score">VPTD 记分卡</button>
         <button class="tab-btn" data-tab="cycles">周期历史</button>
+        <button class="tab-btn" data-tab="kb">知识库</button>
+        <button class="tab-btn" data-tab="integrations">集成中心</button>
       </div>
       <section id="panel-overview" class="tab-panel active"></section>
       <section id="panel-okr" class="tab-panel"></section>
@@ -168,6 +191,8 @@
       <section id="panel-artifacts" class="tab-panel"></section>
       <section id="panel-score" class="tab-panel"></section>
       <section id="panel-cycles" class="tab-panel"></section>
+      <section id="panel-kb" class="tab-panel"></section>
+      <section id="panel-integrations" class="tab-panel"></section>
     </div>
   </main>
 </div>

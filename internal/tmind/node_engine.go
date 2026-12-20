@@ -172,6 +172,9 @@ func builtinToolDefs() []builtinToolDef {
 			"snapshotId": str("目标快照 ID（可用 tm.map_snapshots 查看）"),
 			"restoreDoc": map[string]interface{}{"type": "boolean", "description": "是否同时恢复文档节点行，默认 true"},
 		}, "snapshotId")},
+		{"tm.kb_search", "检索项目知识库（项目文档 / 思维导图 / 共享产物 / 已添加的笔记、本地文件与目录），返回带来源与 [KB:来源名#序号] 引用标签的命中片段。", obj(map[string]interface{}{
+			"query": str("检索问题或关键词"), "topK": map[string]interface{}{"type": "number", "description": "最多返回条数，默认 6，最大 20"},
+		}, "query")},
 		{"tm.org_context", "读取当前项目协作组织（Agential OKR）的上下文：目标、部门、OKR 进度、任务、依赖交接、人工决策与指令、共享产物清单。可传 taskId 聚焦某个任务。", obj(map[string]interface{}{
 			"taskId": str("可选：聚焦某个任务 ID（不传时优先使用当前 Worker 任务）"),
 		})},
@@ -487,6 +490,13 @@ func (s *Server) execBuiltinTool(ctx context.Context, ident Identity, projectID,
 			return "", err
 		}
 		return mustJSONString(res), nil
+	case "tm.kb_search":
+		q := strings.TrimSpace(argString(args, "query"))
+		if q == "" {
+			return "", errors.New("query 必填")
+		}
+		topK := argInt(args, "topK", 6)
+		return s.kbToolSearchJSON(ws, pid, q, topK), nil
 	case "tm.org_context":
 		if ws.Org == nil {
 			return "", errors.New("当前项目还没有协作组织：请先在协作组织页面规划目标")

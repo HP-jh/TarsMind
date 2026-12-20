@@ -281,11 +281,69 @@ func (s *Server) mcpNodeTool(ctx context.Context, ident Identity, name string, a
 		}
 		cycleCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 		defer cancel()
-		org, cyc, err := s.RunOrgCycle(cycleCtx, ident, pid, req)
+		org, cycles, err := s.RunOrgCycles(cycleCtx, ident, pid, req)
 		if err != nil {
 			return fail(err)
 		}
-		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "cycle": cyc}), false
+		var last *OrgCycle
+		if len(cycles) > 0 {
+			last = cycles[len(cycles)-1]
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "cycle": last, "cycles": cycles}), false
+	case "tarsmind_org_mode":
+		mode := argString(args, "mode")
+		if mode == "" {
+			return fail(errors.New("mode 必填（co_ceo / human_ceo / ai_ceo / advisor）"))
+		}
+		var apply *bool
+		if v, ok := args["applyDefaults"].(bool); ok {
+			apply = &v
+		}
+		org, err := s.SetOrgMode(ident, pid, mode, apply)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "mode": orgModeSpec(orgModeOf(org))}), false
+	case "tarsmind_kb_get":
+		ws, ok := s.Store.SnapshotWorkspace(pid)
+		if !ok {
+			return fail(errors.New("项目不存在: " + pid))
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "kb": s.kbView(ws, pid)}), false
+	case "tarsmind_kb_search":
+		q := argString(args, "query")
+		if q == "" {
+			return fail(errors.New("query 必填"))
+		}
+		ws, ok := s.Store.SnapshotWorkspace(pid)
+		if !ok {
+			return fail(errors.New("项目不存在: " + pid))
+		}
+		res := s.kbSearch(ws, pid, q, argInt(args, "topK", 6))
+		if len(res.Hits) > 20 {
+			res.Hits = res.Hits[:20]
+		}
+		for i := range res.Hits {
+			res.Hits[i].Text = snippetText(res.Hits[i].Text, 900)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "query": res.Query, "enabled": res.Enabled, "stats": res.Stats, "hits": res.Hits, "tips": "可在结论中使用 [KB:来源名#序号] 标注引用"}), false
+	case "tarsmind_kb_add":
+		kind := argString(args, "kind")
+		if kind == "" {
+			kind = KBKindNote
+		}
+		src, err := s.kbAddSource(pid, ident, KBAddRequest{Kind: kind, Name: argString(args, "name"), Path: argString(args, "path"), Content: argString(args, "content")})
+		if err != nil {
+			return fail(err)
+		}
+		ws, _ := s.Store.SnapshotWorkspace(pid)
+		return prettyJSON(map[string]interface{}{"ok": true, "source": map[string]interface{}{"id": src.ID, "kind": src.Kind, "name": src.Name, "path": src.Path, "docCount": src.DocCount, "chunkCount": len(src.Chunks), "bytes": src.Bytes}, "kb": s.kbView(ws, pid)}), false
+	case "tarsmind_kb_reindex":
+		view, err := s.kbReindex(pid, ident)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "kb": view}), false
 	case "tarsmind_org_replan":
 		var req OrgReplanRequest
 		if err := decodeArgs(args, &req); err != nil {

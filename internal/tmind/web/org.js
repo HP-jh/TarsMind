@@ -2,10 +2,23 @@
 /* TarsMind 协作组织驾驶舱前端：无第三方依赖，DOM API 构建全部动态内容。 */
 const S = {
   token: '', projects: [], agents: [], overview: null, identity: null,
-  pid: '', org: null, tab: 'overview', busy: false, wizardReplan: false,
+  pid: '', org: null, tab: 'overview', busy: false, wizardReplan: false, wizardMode: 'co_ceo',
   filter: { status: 'all', dept: 'all' }, sse: null, poll: null, elapsedTimer: null,
-  runStart: 0, runText: '', pendingRender: false, modalOpen: false, lastTick: 0
+  runStart: 0, runText: '', pendingRender: false, modalOpen: false, lastTick: 0,
+  modes: [], kb: null, kbLoading: false, kbSearch: { query: '', hits: null, busy: false },
+  integrations: null, integrationsLoading: false, lastIntegrationResult: null
 };
+
+const MODE_FALLBACK = [
+  { id: 'co_ceo', name: '人机联合 CEO', icon: '🤝', color: 'blue', tagline: '你与 AI 联合定战略，人类拍板', description: 'AI CEO 提出 2–3 条战略路径与推荐，人类审批计划、在人工关口共同决策；默认人工审批、自动复盘。', ceoRole: '联合 CEO（AI）', humanRole: '联合 CEO（人类）· 最终拍板', strategyOwner: '人类 + AI 共创', decisionOwner: '人类拍板 / 人工关口', approvalHint: '默认停在待审批', defaultAutoApprove: false, defaultAutoReplan: true, autoRunAllowed: false },
+  { id: 'human_ceo', name: '人类 CEO 主持', icon: '👑', color: 'amber', tagline: '你来掌舵，AI 幕僚团队拆解并执行', description: '人类是最终 CEO，AI 转为幕僚长 / COO：按你给出的目标拆解执行与取证，不自行改变战略方向。默认人工审批、不自动复盘。', ceoRole: '幕僚长 / COO（AI）', humanRole: 'CEO（人类）· 最终决策者', strategyOwner: '人类', decisionOwner: '人类', approvalHint: '默认人工审批、不自动复盘', defaultAutoApprove: false, defaultAutoReplan: false, autoRunAllowed: false },
+  { id: 'ai_ceo', name: 'AI CEO 自主经营', icon: '🚀', color: 'purple', tagline: 'AI 主导战略、执行与复盘，你看证据和关口', description: 'AI CEO 自主制定战略、组队、推进周期与复盘；默认跳过计划审批、自动复盘，可一键自动连续推进最多 3 轮（遇人工关口 / 失败 / 暂停即停）。', ceoRole: 'CEO（AI 自主经营）', humanRole: '董事长 / 观察者（人类）', strategyOwner: 'AI', decisionOwner: 'AI（不可逆/超预算留人类关口）', approvalHint: '默认自动批准计划并自动复盘', defaultAutoApprove: true, defaultAutoReplan: true, autoRunAllowed: true, maxAutoCycles: 3 },
+  { id: 'advisor', name: 'AI 幕僚 / 顾问', icon: '🧭', color: 'teal', tagline: 'AI 只出诊断、方案对比和建议，不替你拍板', description: 'AI 只做现状诊断、知识库研判、方案对比与决策备忘，不替人类决策，也不主动设计对外执行动作。默认人工审批、不自动复盘。', ceoRole: '幕僚长 / 顾问（AI）', humanRole: '决策者（人类）', strategyOwner: 'AI 提供建议，人类决定', decisionOwner: '人类', approvalHint: '默认人工审批、不自动复盘', defaultAutoApprove: false, defaultAutoReplan: false, autoRunAllowed: false }
+];
+const VALID_TABS = ['overview', 'okr', 'tasks', 'human', 'artifacts', 'score', 'cycles', 'kb', 'integrations'];
+function modeSpec(id) { return (S.modes || []).find(m => m.id === id) || MODE_FALLBACK.find(m => m.id === id) || MODE_FALLBACK[0]; }
+function currentMode() { return modeSpec(S.org && S.org.mode ? S.org.mode : 'co_ceo'); }
+function modeColorClass(spec) { return 'mode-' + (spec.color || 'blue'); }
 
 const PHASE = {
   awaiting_approval: { label: '待人类审批', cls: 'awaiting', hint: 'CEO 已给出计划，等你确认后开工' },
@@ -133,24 +146,31 @@ async function boot() {
     if (!b.ok) throw new Error('bootstrap failed');
     S.token = b.token;
     document.cookie = 'tmind_token=' + encodeURIComponent(S.token) + '; path=/; SameSite=Strict';
-    const [pr, ov, ag, me] = await Promise.all([
-      api('/api/projects'), api('/api/platform/overview'), api('/api/agents'), api('/api/identity/me')
+    const [pr, ov, ag, me, md, ig] = await Promise.all([
+      api('/api/projects'), api('/api/platform/overview'), api('/api/agents'), api('/api/identity/me'),
+      api('/api/org/modes').catch(() => ({ modes: [] })), api('/api/integrations/overview').catch(() => null)
     ]);
     S.projects = pr.projects || [];
     S.overview = ov || {};
     S.agents = ag.agents || [];
     S.identity = me.identity || {};
+    S.modes = (md && md.modes && md.modes.length) ? md.modes : MODE_FALLBACK.slice();
+    S.integrations = (ig && ig.ok) ? ig : null;
     $('verBadge').textContent = 'v' + (ov.version || '—');
     $('identityChip').textContent = (S.identity.displayName || S.identity.name || '本地管理员');
     fillProjectSelect();
     bindEvents();
-    const q = new URLSearchParams(location.search).get('project');
+    const params = new URLSearchParams(location.search);
+    const q = params.get('project');
+    const urlTab = params.get('tab');
+    if (urlTab && VALID_TABS.includes(urlTab)) S.tab = urlTab;
     let pid = q || '';
     try { if (!pid) pid = localStorage.getItem('tm-org-project') || ''; } catch (_) {}
     if (!S.projects.find(p => p.id === pid)) pid = S.projects.length ? S.projects[0].id : '';
-    if (!pid) { showNoProject(); return; }
+    if (!pid) { showNoProject(); renderWizardIntegration(); return; }
     $('projSelect').value = pid;
     await selectProject(pid);
+    if (urlTab && VALID_TABS.includes(urlTab)) { S.tab = urlTab; applyTab(); ensureTabData(S.tab); }
   } catch (e) {
     const box = $('loadingState'); clear(box);
     box.appendChild(ce('div', 'notice err', '初始化失败：' + (e.message || e) + '。请确认服务已启动并刷新页面。'));
@@ -166,7 +186,12 @@ async function selectProject(pid) {
   try { localStorage.setItem('tm-org-project', pid); } catch (_) {}
   $('openMindmapLink').href = '/?project=' + encodeURIComponent(pid);
   connectSSE(pid);
+  S.kb = null; S.kbSearch = { query: '', hits: null, busy: false };
   await loadOrg(true);
+  await loadKB(true);
+  if (!S.org) { syncWizardKbFromKb(); renderWizardKbStats(); }
+  renderAll();
+  ensureTabData(S.tab);
 }
 async function loadOrg(first) {
   if (first) { $('loadingState').classList.remove('hidden'); $('wizardSection').classList.add('hidden'); $('orgApp').classList.add('hidden'); }
@@ -207,9 +232,18 @@ function showWizard(replan) {
     $('wInstruction').value = '';
     $('wAutoApprove').checked = !!S.org.autoApprove;
     $('wAutoReplan').checked = !!S.org.autoReplan;
+    S.wizardMode = modeSpec(S.org.mode || 'co_ceo').id;
+    syncWizardKbFromKb();
+    renderWizardModes();
+    updateWizardModeUi(false);
   } else {
     restoreDraft();
+    syncWizardKbFromKb();
+    renderWizardModes();
+    setWizardMode(S.wizardMode, true);
   }
+  renderWizardKbStats();
+  renderWizardIntegration();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function populateWizard() {
@@ -252,7 +286,68 @@ function populateWizard() {
     append(lab, cb, av, nm, rl); box.appendChild(lab);
   });
   $('btnWizardPlan').disabled = noAgents;
-  $('btnWizardPlan').textContent = '✦ 让 CEO 智能体组队规划';
+  renderWizardModes();
+  updateWizardModeUi(false);
+  renderWizardKbStats();
+  renderWizardIntegration();
+}
+
+/* ---------- wizard mode picker & KB fusion ---------- */
+function renderWizardModes() {
+  const box = $('wModes'); if (!box) return; clear(box);
+  const cur = modeSpec(S.wizardMode).id;
+  (S.modes && S.modes.length ? S.modes : MODE_FALLBACK).forEach(sp => {
+    const card = ce('button', 'mode-card ' + modeColorClass(sp) + (sp.id === cur ? ' sel' : ''));
+    card.type = 'button'; card.setAttribute('role', 'radio'); card.setAttribute('aria-checked', sp.id === cur ? 'true' : 'false');
+    const top = ce('div', 'mode-card-top');
+    top.appendChild(ce('span', 'mode-ico', sp.icon || '✦'));
+    top.appendChild(ce('span', 'mode-name', sp.name));
+    if (sp.id === cur) top.appendChild(ce('span', 'mode-check', '✓'));
+    card.appendChild(top);
+    card.appendChild(ce('div', 'mode-tagline', sp.tagline || ''));
+    const chips = ce('div', 'mode-chips');
+    chips.appendChild(ce('span', 'mode-mini', '战略：' + (sp.strategyOwner || '—')));
+    chips.appendChild(ce('span', 'mode-mini', sp.defaultAutoApprove ? '计划自动批准' : '人工审批'));
+    chips.appendChild(ce('span', 'mode-mini', sp.defaultAutoReplan ? '自动复盘' : '手动复盘'));
+    card.appendChild(chips);
+    card.onclick = () => setWizardMode(sp.id, true);
+    box.appendChild(card);
+  });
+}
+function updateWizardModeUi(applyDefaults) {
+  const sp = modeSpec(S.wizardMode);
+  const hint = $('wModeHint'); if (hint) hint.textContent = sp.tagline + '。' + (sp.description || '');
+  const btnPlan = $('btnWizardPlan');
+  if (btnPlan && !btnPlan.disabled) {
+    btnPlan.textContent = sp.id === 'ai_ceo' ? '🚀 让 AI CEO 规划并开工' : sp.id === 'advisor' ? '🧭 让 AI 幕僚输出战略建议' : sp.id === 'human_ceo' ? '👑 让幕僚团队拆解执行计划' : '🤝 让联合 CEO 提交战略草案';
+  }
+  const row = $('wModes'); if (row) row.querySelectorAll('.mode-card').forEach(c => { const on = c.classList.contains('sel'); c.setAttribute('aria-checked', on ? 'true' : 'false'); });
+}
+function setWizardMode(mode, applyDefaults) {
+  S.wizardMode = modeSpec(mode).id;
+  try { localStorage.setItem('tm-org-mode', S.wizardMode); } catch (_) {}
+  const sp = modeSpec(S.wizardMode);
+  if (applyDefaults) {
+    $('wAutoApprove').checked = !!sp.defaultAutoApprove;
+    $('wAutoReplan').checked = !!sp.defaultAutoReplan;
+  }
+  renderWizardModes();
+  updateWizardModeUi(applyDefaults);
+  saveDraft();
+}
+function syncWizardKbFromKb() {
+  if (!S.kb) return;
+  $('wKbEnabled').checked = S.kb.enabled !== false;
+  $('wKbDoc').checked = S.kb.autoDoc !== false;
+  $('wKbMindmap').checked = S.kb.autoMindmap !== false;
+  $('wKbShared').checked = S.kb.autoShared !== false;
+  $('wKbAutoRow').classList.toggle('dim', !$('wKbEnabled').checked);
+}
+function renderWizardKbStats() {
+  const el = $('wKbStats'); if (!el) return;
+  if (!S.kb) { el.textContent = '规划后自动统计知识库来源'; return; }
+  const st = S.kb.stats || {};
+  el.textContent = '当前索引：' + (st.sources || 0) + ' 个来源 · ' + (st.docs || 0) + ' 份文档 · ' + (st.chunks || 0) + ' 个分块 · ' + fmtBytes(st.bytes || 0);
 }
 function saveDraft() {
   if (S.wizardReplan) return;
@@ -263,6 +358,7 @@ function saveDraft() {
     localStorage.setItem('tm-org-draft-ceo', $('wCeo').value);
     const ids = Array.from(document.querySelectorAll('#wAgents input:checked')).map(x => x.value);
     localStorage.setItem('tm-org-draft-agents', JSON.stringify(ids));
+    localStorage.setItem('tm-org-mode', S.wizardMode);
   } catch (_) {}
 }
 function restoreDraft() {
@@ -272,7 +368,9 @@ function restoreDraft() {
     $('wInstruction').value = localStorage.getItem('tm-org-instr-draft') || '';
     $('wAutoApprove').checked = false;
     $('wAutoReplan').checked = true;
-  } catch (_) {}
+    const m = localStorage.getItem('tm-org-mode') || 'co_ceo';
+    S.wizardMode = modeSpec(m).id;
+  } catch (_) { S.wizardMode = 'co_ceo'; }
 }
 async function submitWizard() {
   const goal = $('wGoal').value.trim();
@@ -282,13 +380,15 @@ async function submitWizard() {
   if (!S.agents.length) { toast('请先配置智能体', 'warn'); return; }
   if (!agentIds.length) { toast('至少选择一个参与智能体', 'warn'); return; }
   const payload = {
-    goal, ceoAgentId: ceo, agentIds,
+    goal, mode: S.wizardMode, ceoAgentId: ceo, agentIds,
     instruction: $('wInstruction').value.trim(), charter: $('wCharter').value.trim(),
     autoApprove: $('wAutoApprove').checked, autoReplan: $('wAutoReplan').checked
   };
-  const b = $('btnWizardPlan'); b.disabled = true; b.textContent = 'CEO 智能体正在组队规划…';
-  S.busy = true; startRunUi('CEO 智能体正在拆解目标、组建部门、生成 OKR 与任务链…');
+  const b = $('btnWizardPlan'); b.disabled = true; b.textContent = '正在融合知识库并让 CEO 规划…';
+  S.busy = true; startRunUi('正在保存知识库融合设置，CEO 智能体正在拆解目标、组建部门、生成 OKR 与任务链…');
   try {
+    const kbPayload = { enabled: $('wKbEnabled').checked, autoDoc: $('wKbDoc').checked, autoMindmap: $('wKbMindmap').checked, autoShared: $('wKbShared').checked };
+    try { const kr = await api('/api/projects/' + S.pid + '/kb/settings', 'PUT', kbPayload); S.kb = kr.kb || S.kb; } catch (ke) { toast('知识库设置保存失败，将继续规划：' + ke.message, 'warn'); }
     const r = await api('/api/projects/' + S.pid + '/org/plan', 'POST', payload);
     S.org = r.org || null;
     try {
@@ -302,7 +402,7 @@ async function submitWizard() {
     showApp(); renderAll(); managePolling();
   } catch (e) {
     toast('规划失败：' + e.message, 'err');
-    b.disabled = false; b.textContent = '✦ 让 CEO 智能体组队规划';
+    b.disabled = false; updateWizardModeUi(false);
   } finally {
     S.busy = false; stopRunUi();
   }
@@ -360,6 +460,18 @@ function doCycle() {
     return { toast: msg, kind: c.failed ? 'warn' : 'ok' };
   });
 }
+function doAutoCycle() {
+  const sp = currentMode();
+  if (!sp.autoRunAllowed) { toast('当前协作模式不支持自动连续推进', 'warn'); return; }
+  const maxCycles = sp.maxAutoCycles || 3;
+  const parallel = Number(($('parallelSel') && $('parallelSel').value) || 3);
+  orgAction('AI CEO 正在自动连续推进（最多 ' + maxCycles + ' 轮，遇人工关口 / 失败 / 暂停即停）…', async () => {
+    const r = await api('/api/projects/' + S.pid + '/org/cycle', 'POST', { parallel, autoContinue: true, maxCycles });
+    const n = (r.cycles || []).length;
+    const last = r.cycle || {};
+    return { toast: 'AI CEO 自动推进结束：共运行 ' + n + ' 轮 · 第 ' + (last.number || '?') + ' 轮：' + (last.note || '完成'), kind: last.failed ? 'warn' : 'ok' };
+  });
+}
 function doPause() {
   orgAction('正在暂停…', async () => { await api('/api/projects/' + S.pid + '/org/pause', 'POST', {}); return { toast: '已暂停协作组织。' }; });
 }
@@ -395,13 +507,23 @@ function renderAll() {
   renderArtifacts();
   renderScore();
   renderCycles();
+  renderKB();
+  renderIntegrations();
   applyTab();
 }
 function switchTab(tab) {
   S.tab = tab || 'overview';
   try { localStorage.setItem('tm-org-tab', S.tab); } catch (_) {}
   applyTab();
+  ensureTabData(S.tab);
   const bar = $('tabsBar'); if (bar) bar.scrollIntoView({ block: 'nearest' });
+}
+function ensureTabData(tab) {
+  if (tab === 'kb') {
+    if (!S.kb && !S.kbLoading) loadKB(false).then(() => { if (S.tab === 'kb') renderAll(); });
+  } else if (tab === 'integrations') {
+    if (!S.integrations && !S.integrationsLoading) loadIntegrations().then(() => { if (S.tab === 'integrations') renderIntegrations(); renderWizardIntegration(); });
+  }
 }
 function applyTab() {
   document.querySelectorAll('#sideTabs .side-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
@@ -446,12 +568,17 @@ function renderSide() {
 
 function renderHero() {
   const o = S.org; const hero = $('goalHero'); clear(hero);
+  const sp = currentMode();
   const ph = PHASE[o.phase] || { label: o.phase, cls: '', hint: '' };
+  const dis = S.busy || !!o.running;
   const top = ce('div', 'goal-top');
   const left = ce('div', 'goal-title-wrap');
   const kicker = ce('div', 'goal-kicker');
   kicker.appendChild(ce('span', 'phase-badge ' + ph.cls, ph.label));
-  kicker.appendChild(ce('span', 'badge', 'CEO · ' + agentName(o.ceoAgentId)));
+  const modeBadge = ce('button', 'mode-badge ' + modeColorClass(sp), (sp.icon || '✦') + ' ' + sp.name + ' ⇄');
+  modeBadge.type = 'button'; modeBadge.title = '切换协作模式'; modeBadge.disabled = dis; modeBadge.onclick = openModeModal;
+  kicker.appendChild(modeBadge);
+  kicker.appendChild(ce('span', 'badge', sp.ceoRole + ' · ' + agentName(o.ceoAgentId)));
   if (o.autoReplan) kicker.appendChild(ce('span', 'badge purple', '自动复盘开'));
   if (o.autoApprove) kicker.appendChild(ce('span', 'badge info', '计划自动审批'));
   if (o.phase === 'awaiting_approval') kicker.appendChild(ce('span', 'badge warn', '待你确认'));
@@ -469,7 +596,6 @@ function renderHero() {
   top.appendChild(left);
 
   const actions = ce('div', 'goal-actions');
-  const dis = S.busy || !!o.running;
   const mk = (label, cls, fn) => { const b = btn(label, cls, fn); b.disabled = dis; return b; };
   if (o.phase === 'awaiting_approval') {
     actions.appendChild(mk('✓ 审批通过并开工', 'btn-primary', doApprove));
@@ -479,6 +605,7 @@ function renderHero() {
     [2, 3, 4, 6].forEach(n => { const op = ce('option', '', String(n)); op.value = String(n); if (n === 3) op.selected = true; sel.appendChild(op); });
     sel.disabled = dis; pw.appendChild(sel); actions.appendChild(pw);
     actions.appendChild(mk(o.running ? '⏳ 周期运行中…' : '▶ 运行一轮周期', 'btn-primary', doCycle));
+    if (sp.autoRunAllowed) { const ab = mk(o.running ? '⏳ 自动推进中…' : '⚡ 自动连续推进', 'btn-soft', doAutoCycle); ab.title = 'AI CEO 自动连续推进最多 ' + (sp.maxAutoCycles || 3) + ' 轮；遇人工关口、失败、暂停或完成即停'; actions.appendChild(ab); }
     actions.appendChild(mk('🧠 CEO 复盘', 'btn-soft', openReplanModal));
     actions.appendChild(mk('⏸ 暂停', 'btn', doPause));
   } else if (o.phase === 'paused') {
@@ -490,6 +617,20 @@ function renderHero() {
   actions.appendChild(mk('重置组织', 'btn-danger', openResetModal));
   top.appendChild(actions);
   hero.appendChild(top);
+
+  const banner = ce('div', 'mode-banner ' + modeColorClass(sp));
+  banner.appendChild(ce('div', 'mode-banner-ico', sp.icon || '✦'));
+  const bm = ce('div', 'mode-banner-main');
+  bm.appendChild(ce('div', 'mode-banner-title', sp.name + ' · ' + (sp.tagline || '')));
+  bm.appendChild(ce('div', 'mode-banner-desc', sp.description || ''));
+  const roles = ce('div', 'mode-banner-roles');
+  [['战略', sp.strategyOwner], ['拍板', sp.decisionOwner], ['AI 角色', sp.ceoRole], ['人类席位', sp.humanRole]].forEach(([k, v]) => { if (v) roles.appendChild(ce('span', 'role-pill', k + '：' + v)); });
+  if (sp.autoRunAllowed) roles.appendChild(ce('span', 'role-pill strong', '⚡ 可自动连续推进最多 ' + (sp.maxAutoCycles || 3) + ' 轮'));
+  bm.appendChild(roles);
+  banner.appendChild(bm);
+  const sw = mk('⇄ 切换模式', 'btn-sm btn-soft', openModeModal);
+  banner.appendChild(sw);
+  hero.appendChild(banner);
 
   const c = taskCounts();
   const stats = ce('div', 'stats-grid');
@@ -514,12 +655,21 @@ function renderOverview() {
   p.appendChild(head);
 
   const chart = ce('div', 'orgchart');
+  const sp = currentMode();
+  const humanSeat = ce('div', 'human-ceo-node ' + modeColorClass(sp));
+  humanSeat.appendChild(ce('div', 'ceo-avatar human', '你'));
+  const hsi = ce('div', 'ceo-info');
+  const hsn = ce('div', 'ceo-name'); append(hsn, document.createTextNode(sp.humanRole || '人类决策者'), ce('span', 'ceo-tag human-tag', '人类指挥席'));
+  hsi.appendChild(hsn);
+  hsi.appendChild(ce('div', 'ceo-sub', '审批计划 · 人工关口拍板 · 注入指令 · 改派 / 接管任务' + (sp.id === 'ai_ceo' ? ' · 日常经营由 AI CEO 自主推进' : '')));
+  append(humanSeat, hsi); chart.appendChild(humanSeat);
+  chart.appendChild(ce('div', 'connector-v'));
   const ceo = ce('div', 'ceo-card');
   ceo.appendChild(ce('div', 'ceo-avatar', initials(agentName(o.ceoAgentId))));
   const ci = ce('div', 'ceo-info');
-  const cn = ce('div', 'ceo-name'); append(cn, document.createTextNode(agentName(o.ceoAgentId)), ce('span', 'ceo-tag', 'CEO 智能体'));
+  const cn = ce('div', 'ceo-name'); append(cn, document.createTextNode(agentName(o.ceoAgentId)), ce('span', 'ceo-tag', sp.ceoRole || 'CEO 智能体'));
   ci.appendChild(cn);
-  ci.appendChild(ce('div', 'ceo-sub', '负责初始规划、周期复盘与 OKR 对齐 · ' + ((o.cycles || []).length) + ' 轮周期 · 全局上下文'));
+  ci.appendChild(ce('div', 'ceo-sub', sp.tagline + ' · ' + ((o.cycles || []).length) + ' 轮周期 · 全局上下文'));
   ceo.appendChild(ci); chart.appendChild(ceo);
   chart.appendChild(ce('div', 'connector-v'));
   const grid = ce('div', 'dept-grid');
@@ -1088,6 +1238,550 @@ function renderCycles() {
   p.appendChild(list);
 }
 
+/* ---------- knowledge base ---------- */
+async function copyText(text, okMsg) {
+  if (!text) return;
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  toast(ok ? (okMsg || '已复制到剪贴板') : '复制失败，请手动选择文本复制', ok ? 'ok' : 'warn');
+}
+function kbKindLabel(k) { return { doc: '项目文档', mindmap: '思维导图', shared: '共享产物', note: '知识笔记', file: '本地文件', folder: '本地目录' }[k] || k; }
+function updateKbBadge() {
+  const el = $('badgeKb'); if (!el) return;
+  const st = (S.kb && S.kb.stats) || null;
+  el.textContent = st ? String(st.chunks || '') : '';
+  el.title = st ? (st.sources + ' 个来源 · ' + st.docs + ' 份文档 · ' + st.chunks + ' 个分块') : '';
+}
+async function loadKB(silent) {
+  if (!S.pid) return;
+  S.kbLoading = true;
+  try {
+    const r = await api('/api/projects/' + S.pid + '/kb');
+    S.kb = r.kb || null;
+    updateKbBadge();
+    if (!silent && !S.modalOpen && !isTypingInPanels()) { renderKB(); renderWizardKbStats(); }
+  } catch (e) {
+    if (!silent) toast('载入知识库失败：' + e.message, 'err');
+  } finally { S.kbLoading = false; }
+}
+async function kbAction(text, fn) {
+  if (S.busy) return;
+  S.busy = true; startRunUi(text);
+  try {
+    const res = await fn();
+    if (res && res.toast) toast(res.toast, res.kind || 'ok');
+  } catch (e) { toast(e.message || String(e), 'err'); }
+  finally {
+    S.busy = false; stopRunUi();
+    try { const r = await api('/api/projects/' + S.pid + '/kb'); S.kb = r.kb || null; } catch (_) {}
+    updateKbBadge();
+    if (S.org) { renderAll(); } else { renderKB(); renderWizardKbStats(); }
+  }
+}
+function kbSettingToggle(labelText, key, checked, hint) {
+  const lab = ce('label', 'kb-toggle');
+  const cb = ce('input'); cb.type = 'checkbox'; cb.checked = !!checked;
+  cb.addEventListener('change', async () => {
+    if (key === 'enabled') $('kbAutoRow') && $('kbAutoRow').classList.toggle('dim', !cb.checked);
+    try {
+      const payload = {};
+      payload[key] = cb.checked;
+      const r = await api('/api/projects/' + S.pid + '/kb/settings', 'PUT', payload);
+      S.kb = r.kb || S.kb; updateKbBadge(); toast('知识库融合设置已更新', 'ok');
+      if (S.tab === 'kb' && !isTypingInPanels()) renderKB();
+    } catch (e) { cb.checked = !cb.checked; toast('保存失败：' + e.message, 'err'); }
+  });
+  const wrap = ce('div', 'kb-toggle-wrap');
+  const top = ce('div', 'kb-toggle-top'); append(top, cb, ce('span', 'kb-toggle-label', labelText));
+  wrap.appendChild(top);
+  if (hint) wrap.appendChild(ce('div', 'kb-toggle-hint', hint));
+  return wrap;
+}
+function renderKB() {
+  const p = $('panel-kb'); if (!p) return; clear(p);
+  const head = ce('div', 'section-head');
+  const hd = ce('div'); hd.appendChild(ce('h2', '', '项目知识库融合'));
+  hd.appendChild(ce('p', '', '把项目文档、思维导图、共享产物与本地笔记/文件/目录汇成可检索知识库；CEO 规划、Worker 任务上下文与 CEO 复盘都会自动检索并注入命中片段，Worker 还可调用 tm.kb_search，结论中用 [KB:来源#序号] 标注引用。'));
+  head.appendChild(hd); p.appendChild(head);
+  const topbtn = ce('div', 'kb-head-actions');
+  topbtn.appendChild(btn('↻ 刷新', 'btn-sm btn-ghost', () => loadKB(false).then(() => { if (S.tab === 'kb') renderAll(); })));
+  topbtn.appendChild(btn('⇅ 重建索引', 'btn-sm btn-soft', () => kbAction('正在重建知识库索引（重新读取本地文件/目录）…', async () => {
+    const r = await api('/api/projects/' + S.pid + '/kb/reindex', 'POST', {});
+    return { toast: '知识库索引已重建：' + (r.kb.stats.chunks || 0) + ' 个分块 / ' + (r.kb.stats.docs || 0) + ' 份文档' };
+  })));
+  head.appendChild(topbtn); p.appendChild(head);
+
+  if (!S.kb) {
+    const c = ce('div', 'card empty-card'); c.appendChild(ce('div', '', S.kbLoading ? '正在载入知识库…' : '知识库概览尚未载入'));
+    if (!S.kbLoading) c.appendChild(btn('载入知识库', 'btn-sm btn-soft', () => loadKB(false)));
+    p.appendChild(c); return;
+  }
+  const kb = S.kb; const st = kb.stats || {};
+
+  const stats = ce('div', 'kb-stats');
+  [['来源', st.sources || 0, ''], ['文档 / 文件', st.docs || 0, ''], ['可检索分块', st.chunks || 0, 'accent'], ['索引文本', fmtBytes(st.bytes || 0), '']].forEach(([lab, val, cls]) => {
+    const c = ce('div', 'kb-stat card'); c.appendChild(ce('div', 'kb-stat-val ' + cls, String(val))); c.appendChild(ce('div', 'kb-stat-label', lab)); stats.appendChild(c);
+  });
+  p.appendChild(stats);
+
+  const grid = ce('div', 'kb-grid');
+  // 左列：设置 + 搜索 + 添加来源
+  const left = ce('div', 'panel-stack');
+  const setCard = ce('div', 'card');
+  const sh = ce('div', 'card-head'); sh.appendChild(ce('h2', '', '融合设置')); sh.appendChild(ce('span', 'badge ' + (kb.enabled ? 'ok' : 'warn'), kb.enabled ? '自动注入已开启' : '自动注入已关闭')); setCard.appendChild(sh);
+  if (!kb.enabled) setCard.appendChild(ce('div', 'notice warn', '已关闭组织自动注入：CEO 规划、Worker 与复盘不会自动带知识库片段；仍可手动搜索，Worker 也可主动调用 tm.kb_search。'));
+  const toggles = ce('div', 'kb-toggles');
+  toggles.appendChild(kbSettingToggle('协作组织自动融合知识库', 'enabled', kb.enabled, '总开关：控制是否自动把检索命中注入规划 / Worker / 复盘提示词'));
+  const autoRow = ce('div', 'kb-auto-toggles' + (kb.enabled ? '' : ' dim')); autoRow.id = 'kbAutoRow';
+  autoRow.appendChild(kbSettingToggle('内置：项目文档', 'autoDoc', kb.autoDoc, 'ws.Doc 全文切块检索'));
+  autoRow.appendChild(kbSettingToggle('内置：思维导图', 'autoMindmap', kb.autoMindmap, '节点标题 / 提示词 / 上下文 / 输出'));
+  autoRow.appendChild(kbSettingToggle('内置：共享产物', 'autoShared', kb.autoShared, 'shared/<项目> 下的文本产物'));
+  toggles.appendChild(autoRow);
+  setCard.appendChild(toggles);
+  setCard.appendChild(ce('div', 'muted small', '更新于 ' + fmtTime(kb.updatedAt) + ' · 内置来源自动跟随项目变化，无需手动重建索引。'));
+  left.appendChild(setCard);
+
+  // 搜索
+  const searchCard = ce('div', 'card');
+  const sch = ce('div', 'card-head'); sch.appendChild(ce('h2', '', '知识库检索')); sch.appendChild(ce('span', 'muted small', '中英文词项 + 中文二元组匹配 · 标题加权'));
+  searchCard.appendChild(sch);
+  const sb = ce('div', 'kb-search-row');
+  const qi = ce('input'); qi.type = 'search'; qi.placeholder = '例如：跨客户端方案、预算约束、已有调研结论…'; qi.value = (S.kbSearch && S.kbSearch.query) || '';
+  const sbBtn = btn('检索', 'btn-primary', () => doKBSearch(qi.value));
+  qi.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doKBSearch(qi.value); } });
+  append(sb, qi, sbBtn); searchCard.appendChild(sb);
+  const resBox = ce('div', 'kb-search-results');
+  if (S.kbSearch.busy) resBox.appendChild(ce('div', 'empty-card', '正在检索知识库…'));
+  else if (S.kbSearch.hits) {
+    const hits = S.kbSearch.hits;
+    if (!hits.length) resBox.appendChild(ce('div', 'empty-card', '没有命中「' + S.kbSearch.query + '」的片段。可尝试更短的关键词，或在下方添加更多知识来源。'));
+    else {
+      resBox.appendChild(ce('div', 'kb-hit-count', '命中 ' + hits.length + ' 个片段 · 按相关度排序'));
+      hits.forEach(h => {
+        const hit = ce('div', 'kb-hit');
+        const hh = ce('div', 'kb-hit-head');
+        hh.appendChild(ce('div', 'kb-hit-title', h.title || h.source));
+        hh.appendChild(ce('span', 'badge', kbKindLabel(h.kind)));
+        hh.appendChild(ce('span', 'kb-cite', '[KB:' + h.source + '#' + (h.ordinal || 1) + ']'));
+        hh.appendChild(ce('span', 'muted small', 'score ' + h.score));
+        hit.appendChild(hh);
+        hit.appendChild(ce('div', 'kb-hit-snippet', h.snippet || ''));
+        const hf = ce('div', 'kb-hit-foot');
+        hf.appendChild(ce('span', 'muted small', h.source + (h.path ? ' · ' + h.path : '')));
+        hf.appendChild(btn('复制引用', 'btn-sm btn-ghost', () => copyText('[KB:' + h.source + '#' + (h.ordinal || 1) + ']', '已复制引用标签')));
+        hit.appendChild(hf);
+        resBox.appendChild(hit);
+      });
+    }
+  } else {
+    resBox.appendChild(ce('div', 'empty-card', '输入问题检索知识库；这里的命中结果与注入给协作组织的片段来自同一套索引。'));
+  }
+  searchCard.appendChild(resBox);
+  left.appendChild(searchCard);
+
+  // 添加来源
+  const addCard = ce('div', 'card');
+  const ah = ce('div', 'card-head'); ah.appendChild(ce('h2', '', '添加知识来源')); ah.appendChild(ce('span', 'muted small', '笔记 / 本机文件 / 本机目录（支持 Obsidian Vault 等 Markdown 目录）'));
+  addCard.appendChild(ah);
+  const form = ce('div', 'form kb-add-form');
+  let addKind = S.kbAddKind || 'note';
+  const kindSel = ce('select'); [['note', '知识笔记（直接粘贴文本）'], ['file', '本地文件（路径）'], ['folder', '本地目录（递归索引）']].forEach(([v, l]) => { const op = ce('option', '', l); op.value = v; if (v === addKind) op.selected = true; kindSel.appendChild(op); });
+  form.appendChild(field('来源类型', kindSel, true));
+  const nameIn = ce('input'); nameIn.placeholder = '可选：给这个来源起个名字（默认取文件名/目录名/笔记摘要）';
+  form.appendChild(field('名称（可选）', nameIn, true));
+  const noteWrap = ce('div', 'kb-kind-fields'); const contentIn = ce('textarea'); contentIn.rows = 4; contentIn.placeholder = '粘贴知识、会议纪要、决策记录、产品约束…'; noteWrap.appendChild(field('笔记内容', contentIn, true));
+  const pathWrap = ce('div', 'kb-kind-fields'); const pathIn = ce('input'); pathIn.placeholder = '例如：~/Documents/notes 或 D:\\Knowledge\\spec.md（TarsMind 本机路径，支持 ~）'; pathWrap.appendChild(field('本机路径', pathIn, true));
+  const hint = ce('div', 'field-hint', '');
+  const syncKind = () => { noteWrap.classList.toggle('hidden', addKind !== 'note'); pathWrap.classList.toggle('hidden', addKind === 'note'); hint.textContent = addKind === 'note' ? '笔记会直接切块进入知识库，适合放入决策背景、术语表、约束与事实清单。' : '仅索引常见文本/代码/Markdown 文件（单个 ≤ 512 KiB，目录最多 150 个文件）；自动跳过 .git、node_modules、隐藏目录、密钥/证书/二进制文件；读取的是 TarsMind 所在机器的路径。'; S.kbAddKind = addKind; };
+  kindSel.onchange = () => { addKind = kindSel.value; syncKind(); };
+  append(form, noteWrap, pathWrap, hint); syncKind();
+  const addBtn = btn('＋ 添加到知识库', 'btn-primary', () => {
+    const payload = { kind: addKind, name: nameIn.value.trim() };
+    if (addKind === 'note') { payload.content = contentIn.value; if (!payload.content.trim()) { toast('请填写笔记内容', 'warn'); return; } }
+    else { payload.path = pathIn.value.trim(); if (!payload.path) { toast('请填写本机路径', 'warn'); pathIn.focus(); return; } }
+    addBtn.disabled = true;
+    kbAction('正在读取并索引知识来源…', async () => {
+      const r = await api('/api/projects/' + S.pid + '/kb/sources', 'POST', payload);
+      const src = r.source || {};
+      return { toast: '已加入知识库「' + (src.name || payload.name || kbKindLabel(addKind)) + '」：' + (src.docCount || 0) + ' 份文档 / ' + (src.chunkCount || 0) + ' 个分块' };
+    }).finally(() => { addBtn.disabled = false; });
+  });
+  form.appendChild(addBtn);
+  addCard.appendChild(form);
+  left.appendChild(addCard);
+  grid.appendChild(left);
+
+  // 右列：来源列表
+  const right = ce('div', 'panel-stack');
+  const srcCard = ce('div', 'card');
+  const rh = ce('div', 'card-head'); rh.appendChild(ce('h2', '', '知识来源（' + (kb.sources || []).length + '）')); rh.appendChild(ce('span', 'muted small', '内置来源自动索引，不可删除'));
+  srcCard.appendChild(rh);
+  const slist = ce('div', 'kb-source-list');
+  (kb.sources || []).forEach(src => {
+    const row = ce('div', 'kb-source-item' + (src.error ? ' has-error' : ''));
+    const si = ce('span', 'kb-source-ico', { doc: '▤', mindmap: '⌘', shared: '⇄', note: '✎', file: '▢', folder: '▣' }[src.kind] || '▥');
+    row.appendChild(si);
+    const main = ce('div', 'kb-source-main');
+    const top = ce('div', 'kb-source-top');
+    top.appendChild(ce('div', 'kb-source-name', src.name || kbKindLabel(src.kind)));
+    top.appendChild(ce('span', 'badge ' + (src.builtin ? 'info' : 'purple'), src.builtin ? '内置' : kbKindLabel(src.kind)));
+    main.appendChild(top);
+    if (src.path) main.appendChild(ce('div', 'kb-source-path', src.path));
+    const meta = ce('div', 'kb-source-meta');
+    meta.appendChild(ce('span', '', (src.docCount || 0) + ' 份文档 · ' + (src.chunkCount || 0) + ' 个分块 · ' + fmtBytes(src.bytes || 0)));
+    if (src.addedAt) meta.appendChild(ce('span', '', '加入于 ' + fmtTime(src.addedAt)));
+    main.appendChild(meta);
+    if (src.error) main.appendChild(ce('div', 'kb-source-error', '⚠ ' + src.error));
+    row.appendChild(main);
+    if (!src.builtin) row.appendChild(btn('删除', 'btn-sm btn-ghost kb-del-btn', () => openKBDeleteModal(src)));
+    slist.appendChild(row);
+  });
+  if (!slist.childNodes.length) slist.appendChild(ce('div', 'empty-card', '还没有任何来源'));
+  srcCard.appendChild(slist);
+  srcCard.appendChild(ce('div', 'muted small kb-source-tip', '提示：目录来源在重建索引时才会重新读取文件；新增或修改本地文件后点顶部「重建索引」。失败时保留旧索引并标记错误。'));
+  right.appendChild(srcCard);
+  grid.appendChild(right);
+  p.appendChild(grid);
+}
+async function doKBSearch(raw) {
+  const q = String(raw || '').trim();
+  if (!q) { toast('请输入检索问题或关键词', 'warn'); return; }
+  S.kbSearch = { query: q, hits: null, busy: true };
+  if (S.tab === 'kb') renderKB();
+  try {
+    const r = await api('/api/projects/' + S.pid + '/kb/search', 'POST', { query: q, topK: 8 });
+    S.kbSearch = { query: q, hits: r.hits || [], busy: false };
+  } catch (e) { S.kbSearch = { query: q, hits: [], busy: false }; toast('检索失败：' + e.message, 'err'); }
+  if (S.tab === 'kb') renderKB();
+}
+function openKBDeleteModal(src) {
+  const body = ce('div', 'form');
+  body.appendChild(ce('div', 'notice warn', '删除知识来源只移除 TarsMind 知识库索引，不会删除磁盘上的原文件。'));
+  body.appendChild(ce('div', 'kb-del-desc', (src.name || '') + (src.path ? ' · ' + src.path : '')));
+  const ok = btn('确认删除', 'btn-danger', () => {
+    ok.disabled = true; closeModal();
+    kbAction('正在移除知识来源…', async () => {
+      await api('/api/projects/' + S.pid + '/kb/sources/' + encodeURIComponent(src.id), 'DELETE');
+      return { toast: '已移除知识来源「' + (src.name || src.id) + '」' };
+    });
+  });
+  openModal('删除知识来源？', [body], [btn('取消', '', closeModal), ok]);
+}
+
+/* ---------- integrations: OpenClaw & assistant ---------- */
+function integrationBadgeUpdate() {
+  const el = $('badgeIntegrations'); if (!el) return;
+  const ig = S.integrations || {}; const an = ig.openclaw || {}; const link = (ig.assistant || {}).link || {};
+  const n = (an.tarsMindLinked ? 1 : 0) + (link.connected ? 1 : 0);
+  el.textContent = n ? String(n) : '';
+  el.title = 'OpenClaw ' + (an.tarsMindLinked ? '已连接' : '未连接') + ' · 助手 ' + (link.connected ? '已登记连接' : '未登记');
+}
+async function loadIntegrations(showToast) {
+  if (S.integrationsLoading) return;
+  S.integrationsLoading = true;
+  if (S.tab === 'integrations' && S.org) renderIntegrations();
+  try {
+    const r = await api('/api/integrations/overview');
+    if (r && r.ok) S.integrations = r;
+    if (showToast) toast('已重新发现并分析本机 OpenClaw 与助手连接状态', 'ok');
+  } catch (e) { if (showToast) toast('刷新集成状态失败：' + e.message, 'err'); }
+  finally {
+    S.integrationsLoading = false;
+    integrationBadgeUpdate();
+    if (S.tab === 'integrations' && S.org) renderIntegrations();
+    renderWizardIntegration();
+  }
+}
+async function integrationAction(text, fn) {
+  if (S.busy) return;
+  S.busy = true; startRunUi(text);
+  try {
+    const res = await fn();
+    if (res && res.toast) toast(res.toast, res.kind || 'ok');
+  } catch (e) { toast(e.message || String(e), 'err'); }
+  finally {
+    S.busy = false; stopRunUi();
+    S.integrationsLoading = false;
+    const keep = S.integrations && S.integrations.assistant ? S.integrations.assistant : null;
+    try {
+      const r = await api('/api/integrations/overview');
+      if (r && r.ok) { S.integrations = r; if (keep && !r.assistant) S.integrations.assistant = keep; }
+    } catch (_) {}
+    integrationBadgeUpdate();
+    if (S.org) { renderAll(); } else { renderWizardIntegration(); }
+  }
+}
+function igKV(label, value, mono) {
+  const row = ce('div', 'ig-kv');
+  row.appendChild(ce('div', 'ig-k', label));
+  const v = ce('div', 'ig-v' + (mono ? ' mono' : ''), value === undefined || value === null || value === '' ? '—' : String(value));
+  row.appendChild(v);
+  return row;
+}
+function igChips(names, emptyText) {
+  const wrap = ce('div', 'ig-chips');
+  if (!names || !names.length) { wrap.appendChild(ce('span', 'muted small', emptyText || '—')); return wrap; }
+  names.forEach(n => wrap.appendChild(ce('span', 'tag', n)));
+  return wrap;
+}
+function openClawInstallModal() {
+  const an = (S.integrations && S.integrations.openclaw) || {};
+  const body = ce('div', 'form');
+  body.appendChild(ce('div', 'notice info', '将执行本机命令（固定参数，无远程脚本）：'));
+  const pre = ce('pre', 'code-block', 'npm install -g openclaw@latest'); body.appendChild(pre);
+  body.appendChild(ce('div', 'muted small', '当前环境：Node ' + (an.nodeVersion || '未检测到') + ' · npm ' + (an.npmVersion || '未检测到') + '。需要 Node.js 22+ 与网络连接；安装/更新会修改全局 npm 包。'));
+  if (!an.npmAvailable) body.appendChild(ce('div', 'notice warn', an.installHint || '未检测到 npm：请先安装 Node.js 22+（含 npm）。'));
+  const ok = btn('确认通过 npm 安装 / 更新', 'btn-primary', () => {
+    if (!an.npmAvailable) { toast('未检测到 npm，请先安装 Node.js 22+', 'warn'); return; }
+    ok.disabled = true; closeModal();
+    integrationAction('正在通过 npm 安装 / 更新 OpenClaw（可能需要几分钟）…', async () => {
+      const r = await api('/api/integrations/openclaw/install', 'POST', { method: 'npm', confirm: true });
+      S.lastIntegrationResult = { notes: ['已通过 npm 完成 OpenClaw 安装/更新' + (r.openclaw && r.openclaw.version ? '：' + r.openclaw.version : '')], backup: '' };
+      return { toast: 'OpenClaw 安装/更新完成' + (r.openclaw && r.openclaw.version ? '：' + r.openclaw.version : '') };
+    });
+  });
+  if (!an.npmAvailable) ok.disabled = true;
+  openModal('安装 / 更新 OpenClaw（npm）', [body], [btn('取消', '', closeModal), ok]);
+}
+function openClawConfigureModal() {
+  const an = (S.integrations && S.integrations.openclaw) || {};
+  const body = ce('div', 'form');
+  body.appendChild(ce('div', 'notice info', '双向连接 TarsMind 与本机 OpenClaw（只改 TarsMind / OpenClaw 相关配置项，写入前自动备份）：'));
+  const ul = ce('ul', 'ig-steps');
+  [
+    'OpenClaw → TarsMind：在 ' + (an.configPath || '~/.openclaw/openclaw.json') + ' 的 mcp.servers.tarsmind 写入 TarsMind MCP（Streamable HTTP + 本机访问密钥），先备份为 openclaw.json.bak-时间戳。',
+    'TarsMind → OpenClaw：如果发现 openclaw 可执行文件与网关凭据，会在平台 MCP 主机注册「OpenClaw 对话桥」（openclaw mcp serve）；令牌保存为本机 0600 文件，不写进 platform.json 明文。',
+    '其他配置、渠道、模型、MCP 服务器保持不变；如当前 openclaw.json 解析失败会中止，不会覆盖原文件。',
+    'OpenClaw 网关需处于运行状态（openclaw gateway）才能使用对话桥与 TarsMind MCP 回调。'
+  ].forEach(t => ul.appendChild(ce('li', '', t)));
+  body.appendChild(ul);
+  if (!an.installed && !an.configFound) body.appendChild(ce('div', 'notice warn', '未检测到 OpenClaw 程序或配置，请先安装并初始化后再连接。'));
+  const ok = btn('确认连接并备份原配置', 'btn-primary', () => {
+    ok.disabled = true; closeModal();
+    integrationAction('正在备份 OpenClaw 配置并写入 TarsMind MCP 与对话桥…', async () => {
+      const r = await api('/api/integrations/openclaw/configure', 'POST', { confirm: true, linkTarsMind: true, registerBridge: true });
+      S.lastIntegrationResult = { notes: r.notes || [], backup: r.backup || '', bridge: r.bridge || null, linked: !!r.linked };
+      return { toast: '已连接 TarsMind ↔ OpenClaw' + (r.backup ? '（已备份原配置）' : '') };
+    });
+  });
+  if (!an.installed && !an.configFound) ok.disabled = true;
+  openModal('连接 TarsMind ↔ OpenClaw', [body], [btn('取消', '', closeModal), ok]);
+}
+function openClawUnlinkModal() {
+  const body = ce('div', 'form');
+  body.appendChild(ce('div', 'notice warn', '解除连接会：1）从 openclaw.json 删除 mcp.servers.tarsmind（先自动备份原配置）；2）从 TarsMind 平台移除「OpenClaw 对话桥」MCP 服务器。其他配置不受影响。'));
+  const ok = btn('确认解除连接', 'btn-danger', () => {
+    ok.disabled = true; closeModal();
+    integrationAction('正在解除 TarsMind ↔ OpenClaw 连接…', async () => {
+      const r = await api('/api/integrations/openclaw/unlink', 'POST', { confirm: true });
+      S.lastIntegrationResult = { notes: ['已解除 TarsMind ↔ OpenClaw 连接' + (r.backup ? '，原配置备份：' + r.backup : '')], backup: r.backup || '' };
+      return { toast: '已解除 TarsMind ↔ OpenClaw 连接' };
+    });
+  });
+  openModal('解除 TarsMind ↔ OpenClaw 连接？', [body], [btn('取消', '', closeModal), ok]);
+}
+function buildAssistantMcpConfig(asst) {
+  const tpl = (asst && asst.mcpConfigTemplate) || { mcpServers: { tarsmind: { type: 'http', url: '/mcp', headers: { Authorization: 'Bearer <TARS_MIND_TOKEN>' } } } };
+  return JSON.stringify(tpl, null, 2).split('<TARS_MIND_TOKEN>').join(S.token);
+}
+function buildAssistantOpenClawEntry(asst) {
+  const tpl = (asst && asst.openclawEntryTemplate) || { url: '/mcp', transport: 'streamable-http', enabled: true, headers: { Authorization: 'Bearer <TARS_MIND_TOKEN>' } };
+  return JSON.stringify(tpl, null, 2).split('<TARS_MIND_TOKEN>').join(S.token);
+}
+function assistantCurlExample(asst) {
+  const tpl = (asst && asst.connectCurl) || '';
+  return tpl.split('<TARS_MIND_TOKEN>').join(S.token);
+}
+async function registerAssistantConnection(name, client, note) {
+  return api('/api/integrations/assistant/connect', 'POST', { name: name || '豆包助手（当前会话）', client: client || 'doubao-work', via: 'mcp+cli', note: note || '' });
+}
+function renderAssistantCard(p, asst) {
+  const link = asst.link || {};
+  const card = ce('div', 'card integration-card');
+  const h = ce('div', 'card-head');
+  h.appendChild(ce('h2', '', '🤖 当前助手直连（豆包 / 通用 MCP）'));
+  h.appendChild(ce('span', 'badge ' + (link.connected ? 'ok' : ''), link.connected ? '已登记连接' : '尚未登记连接'));
+  card.appendChild(h);
+  card.appendChild(ce('p', 'muted small', 'TarsMind 通过本机 MCP 端点向外部助手开放工具（协作组织、知识库、导图、智能体等）。把下面的配置粘贴到当前助手的 MCP 设置，或让助手通过 CLI / curl 调用；连接成功后点击「登记当前助手已连接」，集成中心就会显示当前助手在线登记。'));
+  if (link.connected) {
+    const grid = ce('div', 'ig-grid');
+    grid.appendChild(igKV('助手名称', link.name || '—'));
+    grid.appendChild(igKV('客户端', link.client || '—'));
+    grid.appendChild(igKV('接入方式', link.via || '—'));
+    grid.appendChild(igKV('登记时间', fmtTime(link.connectedAt)));
+    grid.appendChild(igKV('最近心跳', fmtTime(link.lastSeen)));
+    grid.appendChild(igKV('MCP 工具数', String(asst.mcpToolsCount || 0) + ' 个'));
+    if (link.note) grid.appendChild(igKV('备注', link.note));
+    card.appendChild(grid);
+  }
+  const epRow = ce('div', 'ig-endpoint');
+  epRow.appendChild(ce('span', 'ig-k', 'MCP 端点'));
+  epRow.appendChild(ce('code', '', asst.endpoint || (location.origin + '/mcp')));
+  card.appendChild(epRow);
+  const pre = ce('pre', 'code-block', JSON.stringify(asst.mcpConfigTemplate || {}, null, 2));
+  card.appendChild(pre);
+  const btnRow = ce('div', 'ig-actions');
+  btnRow.appendChild(btn('复制 MCP 配置（含本机令牌）', 'btn-primary btn-sm', () => copyText(buildAssistantMcpConfig(asst), '已复制 MCP 配置（含本机令牌，请勿公开分享）')));
+  btnRow.appendChild(btn('复制 OpenClaw mcp.servers 片段', 'btn-sm btn-soft', () => copyText(buildAssistantOpenClawEntry(asst), '已复制 OpenClaw MCP 条目')));
+  if (asst.connectCurl) btnRow.appendChild(btn('复制登记 curl', 'btn-sm btn-ghost', () => copyText(assistantCurlExample(asst), '已复制登记 curl 命令')));
+  card.appendChild(btnRow);
+  const toolsBox = ce('div', 'ig-tools');
+  toolsBox.appendChild(ce('div', 'ig-tools-label', '已开放 MCP 工具（' + (asst.mcpToolsCount || (asst.mcpToolsPreview || []).length) + ' 个）'));
+  toolsBox.appendChild(igChips((asst.mcpToolsPreview || []).slice(0, 16), '—'));
+  if ((asst.mcpToolsPreview || []).length > 16) toolsBox.appendChild(ce('div', 'muted small', '另有 ' + ((asst.mcpToolsPreview || []).length - 16) + ' 个工具，可用 tarsmind_tools_catalog 或 MCP tools/list 查看'));
+  card.appendChild(toolsBox);
+
+  const regBox = ce('div', 'assistant-register');
+  const nameIn = ce('input'); nameIn.value = link.name || '豆包助手（当前会话）'; nameIn.placeholder = '助手名称';
+  const clientSel = ce('select'); [['doubao-work', '豆包办公 / 当前助手'], ['openclaw', 'OpenClaw'], ['claude', 'Claude / Claude Code'], ['cursor', 'Cursor'], ['custom', '其他 MCP 客户端']].forEach(([v, l]) => { const op = ce('option', '', l); op.value = v; if ((link.client || 'doubao-work') === v) op.selected = true; clientSel.appendChild(op); });
+  const regBtn = btn(link.connected ? '更新连接登记' : '我已连接，登记当前助手', 'btn-sm btn-soft', () => {
+    regBtn.disabled = true;
+    integrationAction('正在登记当前助手连接状态…', async () => {
+      const r = await registerAssistantConnection(nameIn.value.trim(), clientSel.value, '当前助手通过 TarsMind MCP 端点接入');
+      S.integrations = S.integrations || {}; S.integrations.assistant = r.assistant || asst;
+      return { toast: '已登记当前助手连接：' + (nameIn.value.trim() || '豆包助手（当前会话）') };
+    }).finally(() => { regBtn.disabled = false; });
+  });
+  append(regBox, field('助手名称', nameIn), field('客户端类型', clientSel), regBtn);
+  if (link.connected) regBox.appendChild(btn('解除登记', 'btn-sm btn-ghost', () => {
+    integrationAction('正在解除助手连接登记…', async () => {
+      await api('/api/integrations/assistant/disconnect', 'POST', {});
+      return { toast: '已解除当前助手连接登记（不影响已复制的配置）' };
+    });
+  }));
+  card.appendChild(regBox);
+  card.appendChild(ce('div', 'muted small', '说明：登记用于集成中心展示与协作审计，不会代替 MCP 鉴权；MCP 请求必须携带 TarsMind 访问密钥。令牌只在本机浏览器内存中使用，请勿公开分享。'));
+  return card;
+}
+function renderIntegrations() {
+  const p = $('panel-integrations'); if (!p) return; clear(p);
+  const head = ce('div', 'section-head');
+  const hd = ce('div'); hd.appendChild(ce('h2', '', '集成中心 · OpenClaw 与当前助手'));
+  hd.appendChild(ce('p', '', '自动发现本机 OpenClaw（配置文件 ~/.openclaw/openclaw.json、网关 127.0.0.1:18789、MCP servers），分析配置摘要但不展示任何 token / API Key / headers；可一键安装（npm）、备份并双向连接。也可以把当前助手（豆包）或任意 MCP 客户端直接接入 TarsMind。'));
+  head.appendChild(hd);
+  const topbtn = ce('div', 'kb-head-actions');
+  topbtn.appendChild(btn('↻ 重新分析本机环境', 'btn-sm btn-soft', () => loadIntegrations(true)));
+  head.appendChild(topbtn); p.appendChild(head);
+
+  if (!S.integrations) {
+    const c = ce('div', 'card empty-card');
+    c.appendChild(ce('div', '', S.integrationsLoading ? '正在发现本机 OpenClaw 并分析配置（探测网关最长约 2 秒）…' : '尚未加载集成状态'));
+    if (!S.integrationsLoading) c.appendChild(btn('开始分析', 'btn-soft btn-sm', () => loadIntegrations(true)));
+    p.appendChild(c); return;
+  }
+  const ig = S.integrations; const an = ig.openclaw || {}; const asst = ig.assistant || {};
+  if (S.integrationsLoading) {
+    const loadCard = ce('div', 'card notice info', '正在重新分析本机 OpenClaw 配置与网关状态…');
+    p.appendChild(loadCard);
+  }
+  if (S.lastIntegrationResult) {
+    const resCard = ce('div', 'card notice ok ig-result');
+    const rh = ce('div', 'ig-result-head');
+    rh.appendChild(ce('strong', '', '最近一次集成操作结果'));
+    rh.appendChild(btn('关闭', 'btn-sm btn-ghost', () => { S.lastIntegrationResult = null; renderIntegrations(); }));
+    resCard.appendChild(rh);
+    (S.lastIntegrationResult.notes || []).forEach(n => resCard.appendChild(ce('div', 'ig-result-line', '• ' + n)));
+    if (S.lastIntegrationResult.backup) resCard.appendChild(ce('div', 'ig-result-line', '备份文件：' + S.lastIntegrationResult.backup));
+    if (S.lastIntegrationResult.bridge) resCard.appendChild(ce('div', 'ig-result-line', '对话桥：' + (S.lastIntegrationResult.bridge.registered ? '已注册（' + (S.lastIntegrationResult.bridge.name || 'OpenClaw 对话桥') + ' · ' + (S.lastIntegrationResult.bridge.transport || 'stdio') + '）' : '未注册：' + (S.lastIntegrationResult.bridge.reason || '—'))));
+    p.appendChild(resCard);
+  }
+
+  // OpenClaw 卡片
+  const oc = ce('div', 'card integration-card');
+  const oh = ce('div', 'card-head');
+  const oht = ce('div', 'ig-title-wrap');
+  oht.appendChild(ce('h2', '', '🦞 OpenClaw 本机自动发现与分析'));
+  const badges = ce('div', 'ig-status-badges');
+  badges.appendChild(ce('span', 'badge ' + (an.installed ? 'ok' : ''), an.installed ? '已安装' : '未安装'));
+  badges.appendChild(ce('span', 'badge ' + (an.configFound ? (an.configValid ? 'ok' : 'err') : 'warn'), an.configFound ? (an.configValid ? '配置已解析' : '配置解析失败') : '未发现配置'));
+  badges.appendChild(ce('span', 'badge ' + (an.gatewayReachable ? 'ok' : (an.configFound ? 'warn' : '')), an.gatewayReachable ? '网关已连通' : '网关未连通'));
+  badges.appendChild(ce('span', 'badge ' + (an.tarsMindLinked ? 'teal' : ''), an.tarsMindLinked ? 'TarsMind MCP 已写入' : 'TarsMind 未连接'));
+  oht.appendChild(badges); oh.appendChild(oht);
+  const ocBtns = ce('div', 'ig-actions');
+  ocBtns.appendChild(btn('重新分析', 'btn-sm', () => loadIntegrations(true)));
+  const installBtn = btn(an.installed ? '更新 OpenClaw（npm）' : '安装 OpenClaw（npm）', 'btn-sm btn-soft', openClawInstallModal);
+  if (S.integrationsLoading) installBtn.disabled = true;
+  ocBtns.appendChild(installBtn);
+  const cfgBtn = btn('一键连接 TarsMind ↔ OpenClaw', 'btn-sm btn-primary', openClawConfigureModal);
+  if (S.integrationsLoading || (!an.installed && !an.configFound)) cfgBtn.disabled = true;
+  ocBtns.appendChild(cfgBtn);
+  if (an.tarsMindLinked) { const unBtn = btn('解除连接', 'btn-sm btn-ghost', openClawUnlinkModal); if (S.integrationsLoading) unBtn.disabled = true; ocBtns.appendChild(unBtn); }
+  oh.appendChild(ocBtns);
+  oc.appendChild(oh);
+  if (!an.installed && !an.configFound) {
+    oc.appendChild(ce('div', 'notice info', '本机还没有发现 OpenClaw。OpenClaw 是运行在本机的开源 AI 助手（Node.js 22+）；可以点击上方「安装 OpenClaw（npm）」通过 npm 安装，安装后按官方引导运行 openclaw onboard 初始化，再回来「重新分析」并一键连接。我们不会自动执行 curl | bash 之类的远程脚本。'));
+  }
+  const grid = ce('div', 'ig-grid');
+  grid.appendChild(igKV('可执行文件', an.installed ? (an.version ? an.version + ' · ' + an.binaryPath : an.binaryPath) : '未检测到', true));
+  grid.appendChild(igKV('MCP 对话桥支持', an.installed ? (an.mcpBridgeSupported ? '支持 openclaw mcp serve' : '不支持（请升级 npm 版 OpenClaw 或检查 PATH 中是否有新版入口）') : '未检测到'));
+  grid.appendChild(igKV('配置文件', (an.configPath || '—') + (an.configFound ? '' : '（尚未创建）'), true));
+  grid.appendChild(igKV('OpenClaw 网关', (an.gatewayUrl || 'http://127.0.0.1:18789') + (an.gatewayProbe ? ' · ' + an.gatewayProbe : ''), true));
+  grid.appendChild(igKV('网关绑定 / 模式', (an.bind || 'loopback') + ' / ' + (an.mode || 'local')));
+  grid.appendChild(igKV('网关鉴权', an.authMode ? an.authMode + (an.authConfigured ? '（已配置）' : '（未配置完整）') + (an.authUsesSecretRef ? ' · SecretRef' : '') : (an.authConfigured ? '已配置' : '未检测到')));
+  grid.appendChild(igKV('OpenAI 兼容聊天端点', an.chatCompletionsEnabled ? '已开启（gateway.http.endpoints.chatCompletions）' : '默认关闭（可保持关闭；MCP 对接不依赖它）'));
+  grid.appendChild(igKV('默认模型', an.modelPrimary || '—', true));
+  grid.appendChild(igKV('Node.js / npm', (an.nodeVersion || '未检测到') + ' / ' + (an.npmAvailable ? (an.npmVersion || '可用') : '未检测到')));
+  grid.appendChild(igKV('Skills / Plugins', (an.skillCount || 0) + ' / ' + (an.pluginCount || 0)));
+  grid.appendChild(igKV('TarsMind MCP 连接', an.tarsMindLinked ? '已写入 mcp.servers.tarsmind' + (an.tarsMindEntry && an.tarsMindEntry.url ? ' · ' + an.tarsMindEntry.url : '') : '未写入'));
+  oc.appendChild(grid);
+  const subGrid = ce('div', 'ig-subgrid');
+  const provBox = ce('div', 'ig-subcard'); provBox.appendChild(ce('div', 'ig-subtitle', '模型提供商' + ((an.providerNames || []).length ? '（' + an.providerNames.length + '）' : ''))); provBox.appendChild(igChips(an.providerNames, '未配置或未命名'));
+  const chBox = ce('div', 'ig-subcard'); chBox.appendChild(ce('div', 'ig-subtitle', '渠道' + ((an.channelNames || []).length ? '（' + an.channelNames.length + '）' : ''))); chBox.appendChild(igChips(an.channelNames, '未检测到已启用渠道'));
+  const agBox = ce('div', 'ig-subcard'); agBox.appendChild(ce('div', 'ig-subtitle', 'Agent' + ((an.agentIds || []).length ? '（' + an.agentIds.length + '）' : ''))); agBox.appendChild(igChips(an.agentIds, '未解析到 agents.list（可在 openclaw onboard 中确认）'));
+  append(subGrid, provBox, chBox, agBox); oc.appendChild(subGrid);
+  if ((an.mcpServers || []).length) {
+    const mt = ce('div', 'ig-mcp-table');
+    mt.appendChild(ce('div', 'ig-subtitle', 'mcp.servers（' + an.mcpServers.length + '）'));
+    an.mcpServers.forEach(m => {
+      const row = ce('div', 'ig-mcp-row' + (m.name === 'tarsmind' ? ' linked' : ''));
+      row.appendChild(ce('span', 'ig-mcp-name', m.name));
+      row.appendChild(ce('span', 'badge ' + (m.enabled ? 'ok' : ''), m.enabled ? '启用' : '停用'));
+      row.appendChild(ce('span', 'badge', m.transport || '—'));
+      row.appendChild(ce('span', 'ig-mcp-target', m.url || m.command || '—'));
+      mt.appendChild(row);
+    });
+    oc.appendChild(mt);
+  }
+  if ((an.warnings || []).length) {
+    const wbox = ce('div', 'ig-warnings');
+    an.warnings.forEach(w => wbox.appendChild(ce('div', 'notice warn', '⚠ ' + w)));
+    oc.appendChild(wbox);
+  }
+  oc.appendChild(ce('div', 'muted small', '分析时间：' + fmtTime(an.analyzedAt) + ' · 只展示配置结构与名称，不返回 token / password / headers / env 值；写回配置前自动生成 .bak-时间戳 备份。'));
+  p.appendChild(oc);
+
+  p.appendChild(renderAssistantCard(p, asst));
+}
+function renderWizardIntegration() {
+  const body = $('wizardIntegrationBody'); if (!body) return; clear(body);
+  if (!S.integrations) {
+    body.appendChild(ce('div', 'muted small', S.integrationsLoading ? '正在发现本机 OpenClaw 与助手连接状态…' : '尚未获取集成状态'));
+    const btns = ce('div', 'ig-actions');
+    btns.appendChild(btn('重新分析', 'btn-sm btn-soft', () => loadIntegrations(true)));
+    body.appendChild(btns); return;
+  }
+  const an = S.integrations.openclaw || {}; const link = (S.integrations.assistant || {}).link || {};
+  const lines = ce('div', 'wiz-ig-lines');
+  const igStatus = (an.installed ? ('已安装 ' + (an.version || '')) : (an.configFound ? '发现配置' : '未安装')) + ' · ' + (an.tarsMindLinked ? '已连接 TarsMind' : '未连接') + ' · 网关' + (an.gatewayReachable ? '已连通' : '未连通');
+  const l1 = ce('div', 'wiz-ig-line'); append(l1, ce('span', 'badge ' + (an.installed || an.configFound ? 'ok' : ''), 'OpenClaw'), ce('span', '', igStatus));
+  const l2 = ce('div', 'wiz-ig-line'); append(l2, ce('span', 'badge ' + (link.connected ? 'ok' : ''), '当前助手'), ce('span', '', link.connected ? (link.name + ' · 已登记连接') : '尚未登记连接（可复制 MCP 配置直连）'));
+  append(lines, l1, l2); body.appendChild(lines);
+  const btns = ce('div', 'ig-actions');
+  btns.appendChild(btn('重新分析', 'btn-sm', () => loadIntegrations(true)));
+  if (an.installed || an.configFound) btns.appendChild(btn('配置 OpenClaw 连接', 'btn-sm btn-primary', openClawConfigureModal));
+  else if (an.npmAvailable) btns.appendChild(btn('安装 OpenClaw', 'btn-sm btn-soft', openClawInstallModal));
+  btns.appendChild(btn('复制助手 MCP 配置', 'btn-sm btn-soft', () => copyText(buildAssistantMcpConfig((S.integrations.assistant || {})), '已复制 MCP 配置（含本机令牌）')));
+  if (S.org) btns.appendChild(btn('进入集成中心', 'btn-sm btn-ghost', () => { showApp(); switchTab('integrations'); }));
+  body.appendChild(btns);
+  if (!an.installed && !an.configFound && !an.npmAvailable) body.appendChild(ce('div', 'muted small', an.installHint || '请先安装 Node.js 22+ 与 npm'));
+}
+
 /* ---------- modals ---------- */
 function openModal(title, bodyNodes, footNodes) {
   S.modalOpen = true;
@@ -1105,6 +1799,53 @@ function field(labelText, control, full) {
   f.appendChild(ce('span', 'field-label', labelText));
   f.appendChild(control);
   return f;
+}
+function openModeModal() {
+  if (!S.org) return;
+  let pick = currentMode().id;
+  const body = ce('div', 'form');
+  const running = !!S.org.running;
+  body.appendChild(ce('div', 'notice info', '切换协作模式会立即更新角色分工、后续规划 / 复盘提示词与可用操作；不会清空已有部门、任务、产物与历史。' + (running ? ' 当前有周期在运行，需等待结束后再切换。' : '')));
+  const grid = ce('div', 'mode-picker modal-modes');
+  const desc = ce('div', 'mode-desc-box');
+  const applyCb = ce('input'); applyCb.type = 'checkbox'; applyCb.checked = true;
+  const applyLab = ce('label', 'check'); append(applyLab, applyCb, document.createTextNode('同时应用新模式的默认「自动审批计划 / 自动复盘」开关'));
+  const refresh = () => {
+    clear(grid);
+    (S.modes && S.modes.length ? S.modes : MODE_FALLBACK).forEach(sp => {
+      const card = ce('button', 'mode-card ' + modeColorClass(sp) + (sp.id === pick ? ' sel' : ''));
+      card.type = 'button';
+      const top = ce('div', 'mode-card-top');
+      append(top, ce('span', 'mode-ico', sp.icon || '✦'), ce('span', 'mode-name', sp.name));
+      if (sp.id === pick) top.appendChild(ce('span', 'mode-check', '✓'));
+      card.appendChild(top);
+      card.appendChild(ce('div', 'mode-tagline', sp.tagline || ''));
+      const chips = ce('div', 'mode-chips');
+      chips.appendChild(ce('span', 'mode-mini', sp.defaultAutoApprove ? '默认自动批准' : '默认人工审批'));
+      chips.appendChild(ce('span', 'mode-mini', sp.defaultAutoReplan ? '默认自动复盘' : '默认手动复盘'));
+      if (sp.autoRunAllowed) chips.appendChild(ce('span', 'mode-mini hot', '可自动连续推进'));
+      card.appendChild(chips);
+      card.onclick = () => { pick = sp.id; refresh(); };
+      grid.appendChild(card);
+    });
+    const sp = modeSpec(pick); clear(desc);
+    desc.appendChild(ce('div', 'mode-desc-title', (sp.icon || '✦') + ' ' + sp.name + ' — ' + (sp.tagline || '')));
+    desc.appendChild(ce('div', 'mode-desc-text', sp.description || ''));
+    const roles = ce('div', 'mode-desc-roles');
+    [['战略归属', sp.strategyOwner], ['最终拍板', sp.decisionOwner], ['AI 角色', sp.ceoRole], ['人类角色', sp.humanRole]].forEach(([k, v]) => { if (v) roles.appendChild(ce('span', 'role-pill', k + '：' + v)); });
+    desc.appendChild(roles);
+  };
+  refresh();
+  body.appendChild(grid); body.appendChild(desc); body.appendChild(applyLab);
+  const ok = btn('确认切换模式', 'btn-primary', () => {
+    ok.disabled = true; closeModal();
+    orgAction('正在切换协作模式…', async () => {
+      const r = await api('/api/projects/' + S.pid + '/org/mode', 'POST', { mode: pick, applyDefaults: applyCb.checked });
+      return { toast: '协作模式已切换为「' + modeSpec(pick).name + '」：' + modeSpec(pick).tagline };
+    });
+  });
+  if (running) ok.disabled = true;
+  openModal('切换协作模式', [body], [btn('取消', '', closeModal), ok]);
 }
 function openTaskEditModal(t) {
   const grid = ce('div', 'modal-form-grid');
@@ -1186,11 +1927,12 @@ function bindEvents() {
   $('btnWizardCancel').addEventListener('click', () => { S.wizardReplan = false; if (S.org) { showApp(); renderAll(); } });
   ['wGoal', 'wCharter', 'wInstruction', 'wCeo'].forEach(id => $(id).addEventListener('input', saveDraft));
   $('wAutoApprove').addEventListener('change', saveDraft); $('wAutoReplan').addEventListener('change', saveDraft);
+  ['wKbEnabled', 'wKbDoc', 'wKbMindmap', 'wKbShared'].forEach(id => { const el = $(id); if (el) el.addEventListener('change', () => { if (id === 'wKbEnabled') $('wKbAutoRow').classList.toggle('dim', !el.checked); }); });
   $('modalClose').addEventListener('click', closeModal);
   $('modalMask').addEventListener('click', closeModal);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.modalOpen) closeModal(); });
   document.addEventListener('focusout', () => { setTimeout(() => { if (S.pendingRender && !S.modalOpen && !isTypingInPanels()) { S.pendingRender = false; refreshOrgSilent(); } }, 260); });
-  try { const saved = localStorage.getItem('tm-org-tab'); if (saved && ['overview', 'okr', 'tasks', 'human', 'artifacts', 'score', 'cycles'].includes(saved)) S.tab = saved; } catch (_) {}
+  try { const saved = localStorage.getItem('tm-org-tab'); if (saved && VALID_TABS.includes(saved)) S.tab = saved; } catch (_) {}
 }
 
 boot();

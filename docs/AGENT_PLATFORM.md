@@ -1,6 +1,6 @@
-# TarsMind 智能体交互平台（v0.6.0）
+# TarsMind 智能体交互平台（v0.7.0）
 
-v0.3.0 把原先只有模板/探活的“智能体与连接器”升级为**真实可执行的智能体交互内核**：接入真实模型、连接 MCP 工具、智能体带工具循环对话与相互委托、链路编排，以及用用户密钥与 TSG 网关交互。v0.4.0 补齐节点级真实执行与回显；v0.5.0 让智能体可以基于思维导图自主优化、批量原子改图、测试与回滚；v0.6.0 参考 Matrix 的目标驱动协作设计，把项目提升为**人与 AI 协作组织**：CEO 规划 → 动态部门 → Agential OKR → 可验证任务链 → 并行执行/独立复核/共享文件系统 → 人类关口/指令/改派/接管 → VPTD 记分卡 → 自动复盘并同步导图、支持快照回滚。全部只用 Go 标准库，零第三方依赖、无 CGO。前端入口：`http://127.0.0.1:18892/agent.html`（首页顶栏「智能体工作台 →」）。
+v0.3.0 把原先只有模板/探活的“智能体与连接器”升级为**真实可执行的智能体交互内核**：接入真实模型、连接 MCP 工具、智能体带工具循环对话与相互委托、链路编排，以及用用户密钥与 TSG 网关交互。v0.4.0 补齐节点级真实执行与回显；v0.5.0 让智能体可以基于思维导图自主优化、批量原子改图、测试与回滚；v0.6.0 参考 Matrix 的目标驱动协作设计，把项目提升为**人与 AI 协作组织**；v0.7.0 增加**四种公司协作模式**（人类 CEO 主持 / 人机联合 CEO / AI CEO 自主经营 / AI 幕僚顾问）、**项目知识库融合**、AI CEO 自动连续推进、**本机 OpenClaw 自动发现/分析/备份后双向连接**与**当前助手直连登记**。全部只用 Go 标准库，零第三方依赖、无 CGO。前端入口：`http://127.0.0.1:18892/agent.html`（智能体工作台）与 `/org.html`（协作组织：模式 / 知识库 / 集成中心）。
 
 ## 模块
 
@@ -17,7 +17,8 @@ v0.3.0 把原先只有模板/探活的“智能体与连接器”升级为**真�
 | 导图优化内核 | `internal/tmind/map_engine.go` | v0.5.0：`MapSnapshot` 快照/回滚（回滚前自动备份、文档联动可选）、`ApplyMapOps` 批量原子更新（add/update/move/delete/connect/disconnect/update_meta；校验失败不落地；自动快照、文档节点行同步、时间轴/群通知）、`TestWorkspaceMap` 导图测试与评分 |
 | 自动优化闭环 | `internal/tmind/map_optimize.go` | v0.5.0：`RunMapOptimize`：优化前测试 → 自动快照 → 智能体工具循环（最多 10 轮，强制补全导图工具链）→ 优化后测试 → 仍有 error 时回滚到优化前快照 → 记录时间轴与返回结果 |
 | 导图 HTTP 接口 | `internal/tmind/map_handlers.go` | v0.5.0：快照列表/创建/详情/回滚、`/map/test`、`/map/apply`、`/map/optimize` |
-| 节点 MCP 工具 | `internal/tmind/node_mcp.go` | v0.4.0 节点/上下文/抓取/工具目录工具；v0.5.0 导图测试、快照、回滚、批量应用、自动优化工具 |
+| 节点 MCP 工具 | `internal/tmind/node_mcp.go` | v0.4.0 节点/上下文/抓取/工具目录工具；v0.5.0 导图测试、快照、回滚、批量应用、自动优化工具；v0.7.0 `tm.kb_search` 与 35 个 MCP 工具 |
+| 协作模式 / 知识库 / 集成（v0.7.0） | `org_modes.go`、`kb_model.go`、`kb_engine.go`、`kb_handlers.go`、`openclaw.go`、`openclaw_handlers.go`、`integrations_platform.go` | 四种协作模式与自动连续推进、知识库内外来源检索与提示词注入、OpenClaw 发现/脱敏/备份连接/对话桥、当前助手连接登记；详见 `docs/ORG.md` 与 `docs/API.md` |
 | Shell 直调 | `cmd/tarsmind/main.go` | `tools / tool / nodes / node-run / agent-chat`，v0.5.0 新增 `map-test / snapshots / rollback / optimize`，通过 `/mcp` + Bearer 令牌直调（默认读取数据目录 `access-key.txt`） |
 | 协作组织内核 | `internal/tmind/org_model.go`、`org_store.go`、`org_engine.go` | v0.6.0：OrgState 数据模型/常量（部门≤8、Objective≤12、任务≤24、产物≤256KiB、周期≤40、指令≤100）；RunOrgPlan/Approve/Pause/Resume/RunOrgCycle/executeOrgTask/reviewOrgTask/autoReplan/RunOrgReplan/AddOrgDirective/ResolveOrgDecision/PatchOrgTask/TakeoverOrgTask；共享文件系统 `<data>/shared/<projectId>/<rel>`；导图投影 `SyncOrgMindmap`（collab→部门→OKR→任务，≤128 节点）；周期前自动快照含 Org |
 | 协作组织接口 | `internal/tmind/org_handlers.go` | v0.6.0：`/api/projects/{id}/org*` REST（plan/approve/pause/resume/cycle/replan/directives/decisions/tasks/takeover/reset/artifacts），`orgMu` 防重入与独立长超时 |
@@ -53,3 +54,4 @@ v0.3.0 把原先只有模板/探活的“智能体与连接器”升级为**真�
 - 派工单（Mesh）仍只负责可靠送达与回执/验收闭环，尚未自动触发智能体执行。
 - 工作台 UI 面向本机单用户；多设备访问仍依赖 Mesh 的团队访问密钥与后续网关侧代理。
 - v0.6.0 协作组织边界：需要已配置真实模型智能体；`autoReplan` 仅在没有待人工决策且组织 active/completed 时自动触发；自动复盘的 token 不计入单轮记分卡（记在组织累计 tokensIn/tokensOut）；VPTD（价值/美元）仅在模型提供商配置 `priceInPerM/priceOutPerM` 时计算，否则只展示 Token 与每千 Token 价值点；共享文件系统为本地目录 `<data>/shared/<projectId>/`，下载 html 产物强制 `text/plain` 防内联执行；导图投影超 128 节点时保留已有节点并记录 `syncError`；`ResetOrg` 在 Running 时拒绝，且不删除历史快照与共享目录文件；`.tmind` 导出不含组织状态（组织持久化在项目工作区 JSON 中，随快照保存）。
+- v0.7.0 边界：知识库是纯标准库关键词/二元组分块检索，不是向量语义检索；目录来源需手动重建索引才会重新读取，单文件 512KiB/目录 150 文件/单来源 220k 字符/总量 1000 块；`KB.Enabled` 关闭后不再自动注入，但手动搜索与 `tm.kb_search` 仍可用。OpenClaw 集成只支持 npm 安装与受控配置写回（先备份、不执行 curl|bash），不读取也不返回密钥原文；对话桥需要能提取网关凭据或 `authMode=none`，否则跳过并说明；其 CLI 参数按公开文档实现，需以本机 OpenClaw 版本为准。当前助手连接登记仅用于展示与审计，不替代 MCP 令牌鉴权。

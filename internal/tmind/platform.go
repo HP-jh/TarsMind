@@ -120,6 +120,9 @@ type PlatformState struct {
 	GatewayStatus    string `json:"gatewayStatus,omitempty"`
 	GatewayLastProbe string `json:"gatewayLastProbe,omitempty"`
 	GatewayLastError string `json:"gatewayLastError,omitempty"`
+
+	// v0.7.0 当前助手直连登记（由助手通过 MCP / CLI 实际调用后登记；不是模型 API Key）。
+	AssistantLink *AssistantLink `json:"assistantLink,omitempty"`
 }
 
 // Platform 线程安全地管理平台层状态。
