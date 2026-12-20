@@ -8,7 +8,7 @@ import (
 
 const (
 	AppName       = "TarsMind"
-	Version       = "0.7.0"
+	Version       = "0.7.1"
 	Positioning   = "跨客户端跨环境的智能体写作与交互编排软件"
 	FormatName    = "tarsmind"
 	FormatVersion = 1

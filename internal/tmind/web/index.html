@@ -7,8 +7,10 @@
 <meta name="description" content="TarsMind — 跨客户端跨环境的智能体写作与交互编排软件">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%237c5cff%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27%3ET%3C/text%3E%3C/svg%3E">
-<meta name="theme-color" content="#1e1e1e">
+<meta name="theme-color" content="#efefeb">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/editor.css">
 </head>
 <body data-mode="obsidian">
 <header class="topbar">
@@ -78,8 +80,8 @@
       </nav>
     </div>
 
-    <a class="side-agent-link" href="/org.html" style="border-color:#c7d5ff;background:#f5f8ff"><span style="background:#eef3ff;color:#3370ff">✦</span><div><b>协作组织 · 模式 / 知识库</b><small>4 种协作模式 · OKR · 证据 · 记分卡</small></div></a>
-    <a class="side-agent-link" href="/org.html?tab=kb" style="border-color:#c7f0ea;background:#f4fcfb"><span style="background:#e6f8f6;color:#0a9d90">▥</span><div><b>知识库融合 · OpenClaw 集成</b><small>笔记 / 文件 / 目录 · 本机 OpenClaw 直连</small></div></a>
+    <a class="side-agent-link" href="/org.html"><span>✦</span><div><b>协作组织 · 模式 / 知识库</b><small>4 种协作模式 · OKR · 证据 · 记分卡</small></div></a>
+    <a class="side-agent-link" href="/org.html?tab=kb"><span>▥</span><div><b>知识库融合 · OpenClaw 集成</b><small>笔记 / 文件 / 目录 · 本机 OpenClaw 直连</small></div></a>
     <a class="side-agent-link" href="/agent.html"><span>✦</span><div><b>智能体工作台</b><small>模型 · MCP · 链路 · 网关</small></div></a>
     <div class="side-foot" id="sideFoot">本地模式 · 数据仅保存在本机</div>
   </aside>
@@ -310,5 +312,6 @@
 </nav>
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="/app.js"></script>
+<script src="/editor.js"></script>
 </body>
 </html>

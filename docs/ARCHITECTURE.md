@@ -15,11 +15,12 @@ internal/tmind
   openclaw.go / openclaw_handlers.go  OpenClaw 本机发现、JSON5 配置解析与脱敏分析、备份后写回/解除、对话桥 MCP 注册（v0.7.0）
   integrations_platform.go  平台助手连接登记与集成概览（v0.7.0）
   web/org.html + org.css + org.js  协作组织驾驶舱（目标向导 / 模式选择 / 组织架构 / OKR / 任务链 / 人类协同 / 产物 / 记分卡 / 周期 / 知识库融合 / 集成中心）
+  web/theme.js + editor.css + editor.js  v0.7.1 统一编辑器外壳：默认浅色/可切深色主题、Vault 顶栏、文件树侧栏、平铺标签条、命令面板、状态栏；覆盖 /、/org.html、/agent.html
   mesh_service.go    Mesh 身份/密钥/能力卡/发现器/配置（MeshService）
   mesh_handlers.go   /api/mesh/* 状态、能力卡、信任、身份、访问密钥、调度
   mesh_team.go       团队通知签名/收件箱（TSG-TEAM/1）
   mesh_task.go       派工单派发/回执/验收账本（TSG-TASK/1）
-  web/              index.html + app.css + app.js + manifest + sw.js（go:embed）
+  web/              index.html + app.css + app.js + agent.html + agent.css + agent.js + org.* + theme.js + editor.css + editor.js + manifest + sw.js（go:embed，三页共用编辑器外壳）
 internal/mesh       从 TSG 移植的组网内核（能力卡、Hub、UDP 发现器、调度）
 internal/pqsign     从 TSG 移植的 ML-DSA-65 签名封装（Go 1.27 crypto/mldsa）
 internal/keyfile    从 TSG 移植的密钥文件容器 v2
