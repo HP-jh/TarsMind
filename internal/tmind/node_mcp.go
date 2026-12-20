@@ -235,9 +235,125 @@ func (s *Server) mcpNodeTool(ctx context.Context, ident Identity, name string, a
 			return fail(err)
 		}
 		return prettyJSON(res), !res.OK
+	case "tarsmind_org_get":
+		org, err := s.Store.GetOrg(pid)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return prettyJSON(map[string]interface{}{"ok": true, "org": nil, "note": "该项目还没有协作组织"}), false
+			}
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org}), false
+	case "tarsmind_org_plan":
+		var req OrgPlanRequest
+		if err := decodeArgs(args, &req); err != nil {
+			return fail(err)
+		}
+		planCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		org, err := s.RunOrgPlan(planCtx, ident, pid, req)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org}), false
+	case "tarsmind_org_approve":
+		org, err := s.ApproveOrg(ident, pid)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org}), false
+	case "tarsmind_org_pause":
+		org, err := s.PauseOrg(ident, pid)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org}), false
+	case "tarsmind_org_resume":
+		org, err := s.ResumeOrg(ident, pid)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org}), false
+	case "tarsmind_org_cycle":
+		var req OrgCycleRequest
+		if err := decodeArgs(args, &req); err != nil {
+			return fail(err)
+		}
+		cycleCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+		defer cancel()
+		org, cyc, err := s.RunOrgCycle(cycleCtx, ident, pid, req)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "cycle": cyc}), false
+	case "tarsmind_org_replan":
+		var req OrgReplanRequest
+		if err := decodeArgs(args, &req); err != nil {
+			return fail(err)
+		}
+		replanCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		org, summary, err := s.RunOrgReplan(replanCtx, ident, pid, req)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "summary": summary}), false
+	case "tarsmind_org_directive":
+		var req OrgDirectiveRequest
+		if err := decodeArgs(args, &req); err != nil {
+			return fail(err)
+		}
+		org, dir, err := s.AddOrgDirective(ident, pid, req.Text)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "directive": dir}), false
+	case "tarsmind_org_decide":
+		did := argString(args, "decisionId")
+		if did == "" {
+			did = argString(args, "taskId")
+		}
+		if did == "" {
+			return fail(errors.New("decisionId 或 taskId 必填"))
+		}
+		var req OrgDecisionRequest
+		if err := decodeArgs(args, &req); err != nil {
+			return fail(err)
+		}
+		org, dec, err := s.ResolveOrgDecision(ident, pid, did, req)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "decision": dec}), false
+	case "tarsmind_org_task_update":
+		tid := argString(args, "taskId")
+		if tid == "" {
+			return fail(errors.New("taskId 必填"))
+		}
+		rawPatch, ok := args["patch"]
+		if !ok || rawPatch == nil {
+			return fail(errors.New("patch 必填"))
+		}
+		var patch OrgTaskPatch
+		if err := decodeArgs(rawPatch, &patch); err != nil {
+			return fail(errors.New("patch 格式错误: " + err.Error()))
+		}
+		org, task, err := s.PatchOrgTask(ident, pid, tid, patch)
+		if err != nil {
+			return fail(err)
+		}
+		return prettyJSON(map[string]interface{}{"ok": true, "org": org, "task": task}), false
 	case "tarsmind_tools_catalog":
 		return "", false
 	default:
 		return fail(errors.New("未知工具: " + name))
 	}
+}
+
+func decodeArgs(v interface{}, out interface{}) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
 }

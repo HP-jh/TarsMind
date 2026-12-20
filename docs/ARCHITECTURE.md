@@ -9,6 +9,8 @@ internal/tmind
   store.go           项目工作区、乐观锁 rev、修订、群命令、运行记录、时间轴重排、智能体、连接器、审计、SSE 广播
   server.go          HTTP 路由、鉴权、安全头、身份解析、静态内嵌前端
   server_handlers.go REST 处理器 + 受限 MCP 工具 + 系统调用
+  org_model.go / org_store.go / org_engine.go / org_handlers.go  协作组织：目标驱动规划、周期执行、复核、共享文件系统、记分卡、自动复盘、导图投影与快照（v0.6.0）
+  web/org.html + org.css + org.js  协作组织驾驶舱（目标向导 / 组织架构 / OKR / 任务链 / 人类协同 / 产物 / 记分卡 / 周期）
   mesh_service.go    Mesh 身份/密钥/能力卡/发现器/配置（MeshService）
   mesh_handlers.go   /api/mesh/* 状态、能力卡、信任、身份、访问密钥、调度
   mesh_team.go       团队通知签名/收件箱（TSG-TEAM/1）

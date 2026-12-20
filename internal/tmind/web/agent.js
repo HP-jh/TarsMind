@@ -41,7 +41,7 @@ function renderModels() {
     const it = ce('div', 'item');
     const main = ce('div', 'item-main');
     main.appendChild(ce('div', 'item-title', m.name + ' · ' + m.model));
-    main.appendChild(ce('div', 'item-sub', m.kind + ' · ' + m.baseUrl + (m.keyMasked ? ' · 密钥 ' + m.keyMasked : ' · 无密钥')));
+    main.appendChild(ce('div', 'item-sub', m.kind + ' · ' + m.baseUrl + (m.keyMasked ? ' · 密钥 ' + m.keyMasked : ' · 无密钥') + (m.priceInPerM || m.priceOutPerM ? ' · 单价 $' + (m.priceInPerM || 0) + '/$' + (m.priceOutPerM || 0) + ' 每百万 token' : ' · 未配置单价（VPTD 不计算美元）')));
     const line = ce('div', 'item-sub');
     line.appendChild(badge(m.status || 'configured', m.status === 'reachable' ? true : m.status === 'unreachable' ? false : null));
     if (m.lastError) line.appendChild(document.createTextNode(' ' + m.lastError));
@@ -60,7 +60,8 @@ function renderModels() {
   S.models.forEach(m => { const o = ce('option', '', m.name + ' (' + m.model + ')'); o.value = m.id; sel.appendChild(o); });
 }
 async function saveModel() {
-  const body = { name: $('mName').value.trim(), kind: $('mKind').value, baseUrl: $('mBase').value.trim(), model: $('mModel').value.trim(), apiKey: $('mKey').value };
+  const body = { name: $('mName').value.trim(), kind: $('mKind').value, baseUrl: $('mBase').value.trim(), model: $('mModel').value.trim(), apiKey: $('mKey').value, priceInPerM: Number($('mPriceIn').value || 0), priceOutPerM: Number($('mPriceOut').value || 0) };
+  if (!(body.priceInPerM >= 0) || !(body.priceOutPerM >= 0)) { toast('模型单价不能为负数', 'err'); return; }
   if (!body.name || !body.baseUrl || !body.model) { toast('请填写名称、Base URL 与模型', 'err'); return; }
   try { const r = await api('/api/models', 'POST', body); toast('已保存模型（密钥 ' + (r.model.keyMasked || '未设置') + '）', 'ok'); $('mKey').value = ''; await refreshAll(); } catch (e) { toast(e.message, 'err'); }
 }

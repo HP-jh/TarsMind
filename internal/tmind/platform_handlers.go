@@ -59,13 +59,15 @@ func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request, ident I
 		return
 	}
 	var in struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Kind     string `json:"kind"`
-		BaseURL  string `json:"baseUrl"`
-		Model    string `json:"model"`
-		APIKey   string `json:"apiKey"`
-		ClearKey bool   `json:"clearKey"`
+		ID           string  `json:"id"`
+		Name         string  `json:"name"`
+		Kind         string  `json:"kind"`
+		BaseURL      string  `json:"baseUrl"`
+		Model        string  `json:"model"`
+		APIKey       string  `json:"apiKey"`
+		ClearKey     bool    `json:"clearKey"`
+		PriceInPerM  float64 `json:"priceInPerM"`
+		PriceOutPerM float64 `json:"priceOutPerM"`
 	}
 	if err := decodeBody(r, &in, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -87,6 +89,10 @@ func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request, ident I
 		writeErr(w, http.StatusBadRequest, "name 与 model 不能为空")
 		return
 	}
+	if in.PriceInPerM < 0 || in.PriceOutPerM < 0 {
+		writeErr(w, http.StatusBadRequest, "模型单价不能为负数（单位：美元 / 百万 token，0 表示未配置）")
+		return
+	}
 	s.Platform.mu.Lock()
 	defer s.Platform.mu.Unlock()
 	idx := -1
@@ -102,7 +108,7 @@ func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request, ident I
 	if idx >= 0 {
 		prev = s.Platform.state.Models[idx]
 	}
-	m := ModelProvider{ID: in.ID, Name: in.Name, Kind: in.Kind, BaseURL: in.BaseURL, Model: in.Model, CreatedAt: prev.CreatedAt, Status: "configured"}
+	m := ModelProvider{ID: in.ID, Name: in.Name, Kind: in.Kind, BaseURL: in.BaseURL, Model: in.Model, PriceInPerM: in.PriceInPerM, PriceOutPerM: in.PriceOutPerM, CreatedAt: prev.CreatedAt, Status: "configured"}
 	if m.CreatedAt == "" {
 		m.CreatedAt = nowStamp()
 	}
@@ -838,6 +844,43 @@ func builtinMCPTools() []map[string]interface{} {
 			"projectId": map[string]interface{}{"type": "string"}, "agentId": map[string]interface{}{"type": "string"},
 			"instruction": map[string]interface{}{"type": "string"}, "autoRollback": map[string]interface{}{"type": "boolean"},
 		}, "projectId")},
+		// ---- 协作组织（目标驱动的人机协作）----
+		{"name": "tarsmind_org_get", "description": "读取项目协作组织：目标、阶段、部门、Agential OKR、任务、人工决策/指令、共享产物、VPTD 记分卡", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_org_plan", "description": "让 CEO 智能体根据目标动态规划协作组织（部门/OKR/任务链）；默认停在待审批，由人类审批后再执行", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "goal": map[string]interface{}{"type": "string"},
+			"ceoAgentId": map[string]interface{}{"type": "string"}, "agentIds": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+			"instruction": map[string]interface{}{"type": "string"}, "charter": map[string]interface{}{"type": "string"},
+			"autoApprove": map[string]interface{}{"type": "boolean"}, "autoReplan": map[string]interface{}{"type": "boolean"},
+		}, "projectId", "goal")},
+		{"name": "tarsmind_org_approve", "description": "人类审批通过协作组织计划，使其进入执行阶段", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_org_cycle", "description": "运行一轮协作周期：并行执行依赖就绪任务（上下文隔离 Worker）、写共享产物、独立复核/自动校验、人类关口转待决策、VPTD 记分卡，并自动同步导图", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "parallel": map[string]interface{}{"type": "number"},
+			"instruction": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_org_replan", "description": "让 CEO 智能体复盘并追加/调整任务（可带人类指令），形成 Agential OKR 闭环", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "instruction": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_org_directive", "description": "向协作组织注入人类指令（下次执行 Worker 与 CEO 复盘会遵守）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "text": map[string]interface{}{"type": "string"},
+		}, "projectId", "text")},
+		{"name": "tarsmind_org_decide", "description": "人类对人工关口/待处理决策作出选择并附备注", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "decisionId": map[string]interface{}{"type": "string"}, "taskId": map[string]interface{}{"type": "string"},
+			"choice": map[string]interface{}{"type": "string"}, "note": map[string]interface{}{"type": "string"},
+		}, "projectId", "choice")},
+		{"name": "tarsmind_org_task_update", "description": "人类直接调整协作任务（改派/改复核/优先级/人工关口/状态/预期证据等）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"}, "taskId": map[string]interface{}{"type": "string"},
+			"patch": map[string]interface{}{"type": "object", "description": "与 OrgTaskPatch 同字段：title/description/assigneeAgentId/reviewerAgentId/priority/humanGate/decisionNote/expectedProof/status/maxAttempts"},
+		}, "projectId", "taskId", "patch")},
+		{"name": "tarsmind_org_pause", "description": "暂停协作组织（周期结束后生效）", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
+		{"name": "tarsmind_org_resume", "description": "恢复已暂停的协作组织", "inputSchema": obj(map[string]interface{}{
+			"projectId": map[string]interface{}{"type": "string"},
+		}, "projectId")},
 	}
 }
 
@@ -941,7 +984,8 @@ func (s *Server) handleMCPProtocol(w http.ResponseWriter, r *http.Request) {
 			b, _ := json.Marshal(run)
 			respond(mcpTextResult(string(b), !run.OK), "")
 		case "tarsmind_node_types", "tarsmind_nodes_list", "tarsmind_node_get", "tarsmind_node_create", "tarsmind_node_patch", "tarsmind_node_run", "tarsmind_context", "tarsmind_fetch_url", "tarsmind_tools_catalog",
-			"tarsmind_map_test", "tarsmind_map_snapshots", "tarsmind_map_snapshot", "tarsmind_map_rollback", "tarsmind_map_apply", "tarsmind_map_optimize":
+			"tarsmind_map_test", "tarsmind_map_snapshots", "tarsmind_map_snapshot", "tarsmind_map_rollback", "tarsmind_map_apply", "tarsmind_map_optimize",
+			"tarsmind_org_get", "tarsmind_org_plan", "tarsmind_org_approve", "tarsmind_org_cycle", "tarsmind_org_replan", "tarsmind_org_directive", "tarsmind_org_decide", "tarsmind_org_task_update", "tarsmind_org_pause", "tarsmind_org_resume":
 			text, isErr := s.mcpNodeTool(r.Context(), ident, name, args)
 			respond(mcpTextResult(text, isErr), "")
 		default:

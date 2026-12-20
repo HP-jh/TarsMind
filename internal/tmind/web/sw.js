@@ -1,6 +1,6 @@
 /* TarsMind 离线壳：仅缓存静态外壳，不拦截 /api 与文件保存请求。 */
-const CACHE = 'tarsmind-shell-v3';
-const SHELL = ['/', '/app.css', '/app.js', '/manifest.webmanifest'];
+const CACHE = 'tarsmind-shell-v4';
+const SHELL = ['/', '/app.css', '/app.js', '/manifest.webmanifest', '/org.html', '/org.css', '/org.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 self.addEventListener('fetch', e => {

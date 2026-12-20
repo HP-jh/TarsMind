@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed web
@@ -29,6 +30,7 @@ type Server struct {
 	Version  string
 	Personas []Persona
 	mux      *http.ServeMux
+	orgMu    sync.Mutex // 协作组织规划/周期/复盘运行锁
 }
 
 // NewServer 初始化服务；数据目录不存在时自动创建并生成高强度随机访问令牌（0600）。
@@ -65,6 +67,12 @@ func NewServer(dataDir, token, gatewayURL string) (*Server, error) {
 	plat, err := NewPlatform(dataDir)
 	if err != nil {
 		return nil, err
+	}
+	st.agentName = func(id string) string {
+		if a, ok := plat.getAgent(id); ok {
+			return a.Name
+		}
+		return ""
 	}
 	s := &Server{Store: st, Mesh: meshSvc, Platform: plat, Token: token, Mode: mode, Gateway: gatewayURL, Version: Version, Personas: BuiltinPersonas()}
 	s.routes()
@@ -172,6 +180,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/projects/{id}/connectors/{cid}/probe", s.hAuthed(s.handleConnectorProbe))
 	m.HandleFunc("DELETE /api/projects/{id}/connectors/{cid}", s.hAuthed(s.handleConnectorDelete))
 	m.HandleFunc("GET /api/projects/{id}/events", s.hAuthed(s.handleSSE))
+	s.orgRoutes(m)
 	s.platformRoutes(m)
 
 	sub, _ := fs.Sub(webFS, "web")
@@ -376,7 +385,7 @@ func (s *Server) handleIdentityMe(w http.ResponseWriter, r *http.Request, ident 
 		caps = append(caps, "run")
 	}
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "identity": ident, "clientMode": ident.Mode, "capabilities": caps,
-		"teams": ident.Teams, "modules": []string{"editor", "mindmap", "timeline", "groups", "agents", "connectors", "docx"}, "gateway": s.Gateway})
+		"teams": ident.Teams, "modules": []string{"editor", "mindmap", "timeline", "groups", "agents", "connectors", "docx", "org"}, "gateway": s.Gateway})
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request, _ Identity) {

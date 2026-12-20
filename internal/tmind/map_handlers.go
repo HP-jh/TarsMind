@@ -73,6 +73,7 @@ func (s *Server) handleMapRollback(w http.ResponseWriter, r *http.Request, ident
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok": true, "rolledBackTo": restored.Meta(), "backupSnapshot": backup.Meta(),
 		"rev": wsSnap["rev"], "mindmapVersion": wsSnap["mindmapVersion"], "docVersion": wsSnap["docVersion"],
+		"org": wsSnap["org"],
 	})
 }
 

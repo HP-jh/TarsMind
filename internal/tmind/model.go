@@ -8,7 +8,7 @@ import (
 
 const (
 	AppName       = "TarsMind"
-	Version       = "0.5.0"
+	Version       = "0.6.0"
 	Positioning   = "跨客户端跨环境的智能体写作与交互编排软件"
 	FormatName    = "tarsmind"
 	FormatVersion = 1
@@ -180,18 +180,19 @@ type RunRecord struct {
 
 // MapSnapshot 是导图（以及联动文档）的可回滚快照，用于手动备份、自动优化前保护与测试失败回滚。
 type MapSnapshot struct {
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	Reason         string  `json:"reason,omitempty"`
-	By             string  `json:"by,omitempty"`
-	At             string  `json:"at"`
-	Auto           bool    `json:"auto,omitempty"`
-	NodeCount      int     `json:"nodeCount"`
-	Rev            int     `json:"rev,omitempty"`
-	MindmapVersion int     `json:"mindmapVersion,omitempty"`
-	DocVersion     int     `json:"docVersion,omitempty"`
-	Mindmap        Mindmap `json:"mindmap"`
-	Doc            string  `json:"doc,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Reason         string    `json:"reason,omitempty"`
+	By             string    `json:"by,omitempty"`
+	At             string    `json:"at"`
+	Auto           bool      `json:"auto,omitempty"`
+	NodeCount      int       `json:"nodeCount"`
+	Rev            int       `json:"rev,omitempty"`
+	MindmapVersion int       `json:"mindmapVersion,omitempty"`
+	DocVersion     int       `json:"docVersion,omitempty"`
+	Mindmap        Mindmap   `json:"mindmap"`
+	Doc            string    `json:"doc,omitempty"`
+	Org            *OrgState `json:"org,omitempty"`
 }
 
 type MapSnapshotMeta struct {
@@ -204,10 +205,11 @@ type MapSnapshotMeta struct {
 	NodeCount      int    `json:"nodeCount"`
 	Rev            int    `json:"rev,omitempty"`
 	MindmapVersion int    `json:"mindmapVersion,omitempty"`
+	HasOrg         bool   `json:"hasOrg,omitempty"`
 }
 
 func (s MapSnapshot) Meta() MapSnapshotMeta {
-	return MapSnapshotMeta{ID: s.ID, Name: s.Name, Reason: s.Reason, By: s.By, At: s.At, Auto: s.Auto, NodeCount: s.NodeCount, Rev: s.Rev, MindmapVersion: s.MindmapVersion}
+	return MapSnapshotMeta{ID: s.ID, Name: s.Name, Reason: s.Reason, By: s.By, At: s.At, Auto: s.Auto, NodeCount: s.NodeCount, Rev: s.Rev, MindmapVersion: s.MindmapVersion, HasOrg: s.Org != nil}
 }
 
 // MapTestIssue 是导图测试报告中的一条问题。

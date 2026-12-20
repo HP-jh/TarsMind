@@ -93,6 +93,7 @@ type Workspace struct {
 	PersonaID       string               `json:"personaId"`
 	SystemNodes     []string             `json:"systemNodes,omitempty"`
 	MapSnapshots    []MapSnapshot        `json:"mapSnapshots,omitempty"`
+	Org             *OrgState            `json:"org,omitempty"`
 	CreatedAt       string               `json:"createdAt"`
 	UpdatedAt       string               `json:"updatedAt"`
 }
@@ -114,7 +115,7 @@ func (w *Workspace) Snapshot() map[string]interface{} {
 		"runs": nonNilRuns(w.Runs), "groups": nonNilGroups(w.Groups), "messages": w.Messages,
 		"revisions": recentRevisions(w.Revisions, 60), "agents": nonNilAgents(w.Agents),
 		"connectors": w.Connectors, "personaId": w.PersonaID, "updatedAt": w.UpdatedAt,
-		"mapSnapshots": metas,
+		"mapSnapshots": metas, "org": w.Org,
 	}
 }
 
@@ -157,11 +158,12 @@ type Event struct {
 type subscriber struct{ ch chan Event }
 
 type Store struct {
-	mu       sync.Mutex
-	dir      string
-	projects map[string]*Workspace
-	audit    []AuditEntry
-	subs     map[string]map[*subscriber]bool
+	mu        sync.Mutex
+	dir       string
+	projects  map[string]*Workspace
+	audit     []AuditEntry
+	subs      map[string]map[*subscriber]bool
+	agentName func(id string) string // 由 Server 注入，用于把智能体 id 展示为名称
 }
 
 func NewStore(dir string) (*Store, error) {

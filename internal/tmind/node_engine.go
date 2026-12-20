@@ -172,6 +172,19 @@ func builtinToolDefs() []builtinToolDef {
 			"snapshotId": str("目标快照 ID（可用 tm.map_snapshots 查看）"),
 			"restoreDoc": map[string]interface{}{"type": "boolean", "description": "是否同时恢复文档节点行，默认 true"},
 		}, "snapshotId")},
+		{"tm.org_context", "读取当前项目协作组织（Agential OKR）的上下文：目标、部门、OKR 进度、任务、依赖交接、人工决策与指令、共享产物清单。可传 taskId 聚焦某个任务。", obj(map[string]interface{}{
+			"taskId": str("可选：聚焦某个任务 ID（不传时优先使用当前 Worker 任务）"),
+		})},
+		{"tm.shared_list", "列出协作组织共享文件系统中的产物（可被跨部门 Worker 读取/交接）。", obj(map[string]interface{}{
+			"prefix": str("可选：按路径前缀过滤"), "limit": map[string]interface{}{"type": "number", "description": "最多返回条数，默认 50"},
+		})},
+		{"tm.shared_read", "读取协作组织共享文件系统中的文件内容（路径相对于共享根目录）。", obj(map[string]interface{}{
+			"path": str("共享文件相对路径，例如 departments/d-xxx/tasks/t-xxx.md"), "limit": map[string]interface{}{"type": "number", "description": "最大字符数，默认 6000"},
+		}, "path")},
+		{"tm.shared_write", "把文本写入协作组织共享文件系统并登记为可验证产物；会自动关联当前任务/部门。", obj(map[string]interface{}{
+			"path": str("共享文件相对路径（建议从 departments/<部门id>/tasks/ 开始）"), "content": str("完整文件内容"), "summary": str("可选：产物摘要"),
+			"taskId": str("可选：关联任务 ID（Worker 执行时自动带入当前任务）"),
+		}, "path", "content")},
 		{"tm.map_apply", "批量、原子地更新导图。ops 数组中每条 op 是一个编辑动作：add_node（可带 ref 别名、parentId、type、title、prompt、context、sources、tools、x、y 等）、update_node/move_node（id + 要修改的字段）、delete_node（id，连同子树删除）、connect_nodes/disconnect_nodes（from、to、label）、update_meta（name/positioning）。未传字段保持原值。提交前自动创建变更前快照并完整校验，任何一步失败都不会修改导图；成功后自动同步文档节点行、写时间轴和群通知。", obj(map[string]interface{}{
 			"ops":          map[string]interface{}{"type": "array", "description": "导图操作数组，例如 [{\"op\":\"add_node\",\"parentId\":\"n1\",\"type\":\"context\",\"title\":\"参考上下文\",\"sources\":[\"doc\",\"n2\"]},{\"op\":\"update_node\",\"id\":\"n15\",\"url\":\"https://example.com\"}]", "items": map[string]interface{}{"type": "object"}},
 			"summary":      str("本次变更的简短说明"),
@@ -474,9 +487,146 @@ func (s *Server) execBuiltinTool(ctx context.Context, ident Identity, projectID,
 			return "", err
 		}
 		return mustJSONString(res), nil
+	case "tm.org_context":
+		if ws.Org == nil {
+			return "", errors.New("当前项目还没有协作组织：请先在协作组织页面规划目标")
+		}
+		taskID := argString(args, "taskId")
+		if taskID == "" {
+			if v, ok := ctx.Value(orgTaskCtxKey{}).(string); ok {
+				taskID = v
+			}
+		}
+		return mustJSONString(buildOrgToolContext(ws.Org, taskID)), nil
+	case "tm.shared_list":
+		if ws.Org == nil {
+			return mustJSONString(map[string]interface{}{"artifacts": []OrgArtifact{}}), nil
+		}
+		prefix := argString(args, "prefix")
+		limit := argInt(args, "limit", 50)
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		list := make([]OrgArtifact, 0, len(ws.Org.Artifacts))
+		for i := len(ws.Org.Artifacts) - 1; i >= 0 && len(list) < limit; i-- {
+			a := ws.Org.Artifacts[i]
+			if prefix == "" || strings.HasPrefix(a.Path, prefix) {
+				list = append(list, a)
+			}
+		}
+		return mustJSONString(map[string]interface{}{"sharedRootHint": "<data>/shared/" + pid + "/", "count": len(list), "artifacts": list}), nil
+	case "tm.shared_read":
+		if ws.Org == nil {
+			return "", errors.New("当前项目还没有协作组织共享文件")
+		}
+		rel := argString(args, "path")
+		if rel == "" {
+			return "", errors.New("path 必填")
+		}
+		limit := argInt(args, "limit", 6000)
+		text, err := s.Store.ReadSharedFile(pid, rel, limit)
+		if err != nil {
+			return "", fmt.Errorf("读取共享文件失败: %w", err)
+		}
+		return text, nil
+	case "tm.shared_write":
+		if ws.Org == nil {
+			return "", errors.New("当前项目还没有协作组织，无法写入共享文件")
+		}
+		rel := argString(args, "path")
+		content, _ := args["content"].(string)
+		if rel == "" {
+			return "", errors.New("path 必填")
+		}
+		if len(content) > OrgMaxArtifactLen {
+			return "", fmt.Errorf("content 过大（%d 字节），单文件上限 %d 字节", len(content), OrgMaxArtifactLen)
+		}
+		taskID := argString(args, "taskId")
+		if taskID == "" {
+			if v, ok := ctx.Value(orgTaskCtxKey{}).(string); ok {
+				taskID = v
+			}
+		}
+		summary := argString(args, "summary")
+		art, err := s.Store.WriteSharedArtifact(pid, ident, taskID, rel, content, summary, "")
+		if err != nil {
+			return "", err
+		}
+		return mustJSONString(map[string]interface{}{"ok": true, "artifact": art}), nil
 	default:
 		return "", errors.New("未知内置工具: " + name)
 	}
+}
+
+// buildOrgToolContext 为 tm.org_context 生成紧凑但完整的组织上下文（控制体积，避免挤占模型上下文窗口）。
+func buildOrgToolContext(o *OrgState, taskID string) map[string]interface{} {
+	type taskBrief struct {
+		ID           string   `json:"id"`
+		Title        string   `json:"title"`
+		Status       string   `json:"status"`
+		DepartmentID string   `json:"departmentId"`
+		Assignee     string   `json:"assigneeAgentId"`
+		Reviewer     string   `json:"reviewerAgentId"`
+		DependsOn    []string `json:"dependsOn,omitempty"`
+		Priority     int      `json:"priority"`
+		HumanGate    bool     `json:"humanGate,omitempty"`
+		ReviewStatus string   `json:"reviewStatus,omitempty"`
+		ReviewNote   string   `json:"reviewNote,omitempty"`
+		DecisionNote string   `json:"decisionNote,omitempty"`
+		Error        string   `json:"error,omitempty"`
+		Result       string   `json:"result,omitempty"`
+		ArtifactIDs  []string `json:"artifactIds,omitempty"`
+	}
+	out := map[string]interface{}{
+		"goal": o.Goal, "charter": o.Charter, "phase": o.Phase, "cycleCount": o.CycleCount,
+		"ceoAgentId": o.CeoAgentID, "departments": o.Departments, "objectives": o.Objectives,
+	}
+	var directives []map[string]interface{}
+	for i := len(o.Directives) - 1; i >= 0 && len(directives) < 8; i-- {
+		d := o.Directives[i]
+		if !d.Consumed {
+			directives = append(directives, map[string]interface{}{"id": d.ID, "text": d.Text, "by": d.By, "at": d.At})
+		}
+	}
+	out["pendingDirectives"] = directives
+	// 任务列表做紧凑化，只保留关键字段。
+	briefs := make([]taskBrief, 0, len(o.Tasks))
+	for _, t := range o.Tasks {
+		if len([]rune(t.Result)) > 600 {
+			t.Result = orgSnippet(t.Result, 600)
+		}
+		briefs = append(briefs, taskBrief{ID: t.ID, Title: t.Title, Status: t.Status, DepartmentID: t.DepartmentID, Assignee: t.AssigneeAgentID, Reviewer: t.ReviewerAgentID, DependsOn: t.DependsOn, Priority: t.Priority, HumanGate: t.HumanGate, ReviewStatus: t.ReviewStatus, ReviewNote: orgSnippet(t.ReviewNote, 300), DecisionNote: orgSnippet(t.DecisionNote, 300), Error: orgSnippet(t.Error, 300), Result: t.Result, ArtifactIDs: t.ArtifactIDs})
+	}
+	out["tasks"] = briefs
+	if taskID != "" {
+		if t := orgFindTask(o, taskID); t != nil {
+			out["currentTask"] = t
+			out["currentObjective"] = orgFindObjective(o, t.ObjectiveID)
+			out["currentDepartment"] = orgFindDept(o, t.DepartmentID)
+			var deps []taskBrief
+			for _, d := range briefs {
+				for _, dep := range t.DependsOn {
+					if d.ID == dep {
+						deps = append(deps, d)
+					}
+				}
+			}
+			out["dependencies"] = deps
+			var decs []OrgDecision
+			for _, d := range o.Decisions {
+				if d.TaskID == t.ID {
+					decs = append(decs, d)
+				}
+			}
+			out["decisions"] = decs
+		}
+	}
+	arts := o.Artifacts
+	if len(arts) > 30 {
+		arts = arts[len(arts)-30:]
+	}
+	out["artifacts"] = arts
+	return out
 }
 
 func buildProjectContextText(ws *Workspace) string {

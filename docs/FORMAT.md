@@ -40,3 +40,7 @@ v0.5.0 工作区状态新增可选 `mapSnapshots[]`（仅服务端项目 JSON �
 
 导出使用 `archive/zip` 生成 `[Content_Types].xml`、`_rels/.rels`、`word/document.xml`（段落、Heading1-3、ListParagraph、Quote）。导入提取 `w:p` 与 `w:t`，映射标题/列表/引用为 Markdown。
 **不支持**：批注、修订、页眉页脚、图表、图片、域代码、合并单元格、样式表、宏。界面与 API 响应头 `X-TarsMind-Docx-Limitation` 如实标注。
+
+## v0.6.0 协作组织状态
+
+工作区项目 JSON 可选 `org` 字段（`OrgState`）：`goal/charter/planSummary/ceoAgentId/agentPool/phase(auto awaiting_approval|active|paused|completed)/autoApprove/autoReplan/running/groupID/branchRootID/departments[]/objectives[]/tasks[]/decisions[]/directives[]/artifacts[]/scorecards[]/cycles[]/cycleCount/tokensIn/tokensOut/costUsd/syncError/createdAt/updatedAt`。`MapSnapshot` 增加可选 `org`（快照元数据 `hasOrg`）。共享文件系统位于 `<data>/shared/<projectId>/<rel>`（单文件上限 256KiB），产物登记在 `org.artifacts[]`；导图投影写为 `collab → 部门(collab) → OKR(prompt) → 任务(run)`，总节点上限 128。新增时间轴事件 kind：`org-plan / org-cycle / org-task / org-human / org-sync / org-replan`；`.tmind` 导出容器不包含组织状态。

@@ -35,10 +35,10 @@
 | GET/POST | `/api/projects/{id}/groups/{gid}/messages` | 读 / guest+ | 消息历史 / 发消息（识别群命令） |
 | GET/POST | `/api/projects/{id}/agents` · DELETE `/agents/{aid}` | 读 / agent+ | 已部署智能体 / 一键部署 `{templateId}` / 移除 |
 | GET/POST | `/api/projects/{id}/connectors` · POST `/connectors/{cid}/probe` · DELETE | 读 / agent+ | 连接器（密钥仅掩码）/ 真实探活 / 删除 |
-| GET | `/api/projects/{id}/events` | 已认证（Cookie） | SSE：doc/mindmap/timeline/node/run/group/message/agent/connector/snapshot，带 rev |
+| GET | `/api/projects/{id}/events` | 已认证（Cookie） | SSE：doc/mindmap/timeline/node/run/group/message/agent/connector/snapshot/org，带 rev |
 | GET/POST | `/api/projects/{id}/snapshots` | 读 / agent+ | v0.5.0：快照元数据列表（最新在前）/ 创建手动快照 `{name,reason}`；返回 `{ok,snapshot,snapshots}` |
 | GET | `/api/projects/{id}/snapshots/{sid}` | 已认证 | 读取完整快照（含导图与文档） |
-| POST | `/api/projects/{id}/snapshots/{sid}/rollback` | agent+ | 回滚到快照 `{restoreDoc?:true,reason?}`；回滚前自动生成「回滚前自动备份」，返回 `{ok,rolledBackTo,backupSnapshot,rev,mindmapVersion,docVersion}` |
+| POST | `/api/projects/{id}/snapshots/{sid}/rollback` | agent+ | 回滚到快照 `{restoreDoc?:true,reason?}`；回滚前自动生成「回滚前自动备份」，返回 `{ok,rolledBackTo,backupSnapshot,rev,mindmapVersion,docVersion,org}`；v0.6.0 快照含 `org` 时一并恢复协作组织并同步导图投影 |
 | POST | `/api/projects/{id}/map/test` | 已认证 | v0.5.0：导图测试，返回 `{ok,report:{score,errors,warnings,issues[],...}}` |
 | POST | `/api/projects/{id}/map/apply` | agent+ | v0.5.0：批量原子更新 `{baseRev?,ops[],summary?,snapshotName?}`；自动快照、校验失败不落地、同步文档节点行，返回 `{ok,result}` |
 | POST | `/api/projects/{id}/map/optimize` | agent+ | v0.5.0：智能体自动优化闭环 `{agentId?,instruction?,autoRollback?}`（最多 240s），返回 `{ok,result,error}`；关闭自动回滚传 `autoRollback:false` |
@@ -79,12 +79,31 @@
 - `/api/gateway/discover` 只做只读 `/health` 探测；密钥不写入日志、不在列表回显。
 
 
-## 智能体交互平台 API（v0.3.0 起，v0.5.0 扩展）
+## 协作组织 API（v0.6.0）
+
+所有接口均需认证；写操作需非 guest/verifier 角色。长任务（plan/replan/cycle）服务端使用独立超时（plan/replan 5 分钟、cycle 20 分钟、实际 HTTP 客户端建议 21 分钟），并通过 `orgMu` 防重入。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/projects/{id}/org` | 读取协作组织状态（无组织返回 `{ok:true,org:null}`）；包含 departments/objectives/tasks/decisions/directives/artifacts/scorecards/cycles/agentPool/phase/running/syncError 等 |
+| POST | `/api/projects/{id}/org/plan` | 用户给出目标，CEO 智能体真实规划 `{goal,ceoAgentId,agentIds[],instruction?,charter?,autoApprove?,autoReplan?}`；默认停在 `awaiting_approval`；自动建协作群并同步导图；重新规划会清理旧组织与旧导图投影分支（旧快照保留）并复用旧指挥部群 |
+| POST | `/api/projects/{id}/org/approve` | 人类审批计划 → `active` |
+| POST | `/api/projects/{id}/org/pause` · `/org/resume` | 暂停 / 恢复（`paused` 时拒绝运行周期） |
+| POST | `/api/projects/{id}/org/cycle` | `{parallel?:2-6}` 运行一轮周期：周期前自动快照 → 并行执行 ready 任务 → 自动归档报告+登记产物 → 复核/自动校验 → 失败重试/人工关口停下 → 记分卡 → OKR 推导 → 自动 CEO 复盘（`autoReplan`）→ 同步导图；返回 `{ok,org,cycle}` |
+| POST | `/api/projects/{id}/org/replan` | `{instruction?}` CEO 复盘（active/completed 可调用）：追加任务或调整未完成任务；消费未消费指令并写时间轴/群消息/同步导图 |
+| POST | `/api/projects/{id}/org/directives` | `{text}` 人类指令（最高优先级，注入下一轮 Worker 上下文并在复盘时消费标记） |
+| POST | `/api/projects/{id}/org/decisions/{did}` | `{choice,note?}` 处理人工关口决策（`did` 可为 decisionId 或 taskId；重复决策报错） |
+| POST | `/api/projects/{id}/org/tasks/{tid}` | 局部更新任务 `{title?,description?,assigneeAgentId?,reviewerAgentId?,priority?,maxAttempts?,humanGate?,decisionQuestion?,decisionNote?,expectedProof?,status?}`；改派/重排/阻塞/重试（重试清空 attempts/error） |
+| POST | `/api/projects/{id}/org/tasks/{tid}/takeover` | `{note}` 人工接管并交付（`note` 必须非空；记 human 证据、`reviewStatus=human`、任务直接 done） |
+| POST | `/api/projects/{id}/org/reset` | 重置组织并清理导图投影分支（Running 时拒绝；不删除历史快照与共享目录文件） |
+| GET | `/api/projects/{id}/org/artifacts/{aid}` | 下载共享产物；返回文件字节与 Content-Type，`Content-Disposition: inline; filename*=UTF-8''…`；html 产物强制 `text/plain` 防内联执行 |
+
+## 智能体交互平台 API（v0.3.0 起，v0.5.0 / v0.6.0 扩展）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/platform/overview` | 模型/MCP/智能体/链路数量、版本、网关状态 |
-| GET/POST | `/api/models` | 列出 / 新建或更新模型提供商（`name,kind,baseUrl,model,apiKey`）；密钥仅回显 `keyMasked` |
+| GET/POST | `/api/models` | 列出 / 新建或更新模型提供商（`name,kind,baseUrl,model,apiKey,priceInPerM?,priceOutPerM?`）；密钥仅回显 `keyMasked`；单价单位为美元/百万 token（≥0，可选，配置后协作记分卡计算 `costUsd` 与 `VPTD`） |
 | DELETE | `/api/models/{id}` | 删除模型提供商 |
 | POST | `/api/models/{id}/probe` | 真实 `GET {baseUrl}/models` 探活（带解密后的密钥） |
 | POST | `/api/models/{id}/chat` | 直接调用模型 `{messages\|prompt, system, model}` |
@@ -101,6 +120,6 @@
 | POST | `/api/chains/{id}/run` | 执行链路 `{input}` → `{ok, run}` |
 | GET/POST | `/api/gateway/binding` | 查看 / 保存 TSG 网关地址与密钥（密文落盘，仅回显 `keyMasked`） |
 | POST | `/api/gateway/binding/probe` | 带 `Authorization: Bearer` 与 `X-TSG-Key` 探活 `gatewayUrl/health` |
-| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call`。共 20 个工具：基础/平台 5 个 + v0.4.0 的 `tarsmind_node_types`、`tarsmind_nodes_list`、`tarsmind_node_get`、`tarsmind_node_create`、`tarsmind_node_patch`、`tarsmind_node_run`、`tarsmind_context`、`tarsmind_fetch_url`、`tarsmind_tools_catalog` + v0.5.0 的 `tarsmind_map_test`、`tarsmind_map_snapshots`、`tarsmind_map_snapshot`、`tarsmind_map_rollback`、`tarsmind_map_apply`、`tarsmind_map_optimize`；Shell 使用 `tarsmind tools/tool/nodes/node-run/agent-chat/map-test/snapshots/rollback/optimize` 直调 |
+| POST | `/mcp` | TarsMind 自身 MCP Server（JSON-RPC 2.0，需令牌）：`initialize`、`ping`、`tools/list`、`tools/call`。共 30 个工具：基础/平台 5 个 + v0.4.0 的 `tarsmind_node_types`、`tarsmind_nodes_list`、`tarsmind_node_get`、`tarsmind_node_create`、`tarsmind_node_patch`、`tarsmind_node_run`、`tarsmind_context`、`tarsmind_fetch_url`、`tarsmind_tools_catalog` + v0.5.0 的 `tarsmind_map_test`、`tarsmind_map_snapshots`、`tarsmind_map_snapshot`、`tarsmind_map_rollback`、`tarsmind_map_apply`、`tarsmind_map_optimize` + v0.6.0 的 `tarsmind_org_get`、`tarsmind_org_plan`、`tarsmind_org_approve`、`tarsmind_org_cycle`、`tarsmind_org_replan`、`tarsmind_org_directive`、`tarsmind_org_decide`、`tarsmind_org_task_update`、`tarsmind_org_pause`、`tarsmind_org_resume`；Shell 使用 `tarsmind tools/tool/nodes/node-run/agent-chat/map-test/snapshots/rollback/optimize/org-*` 直调 |
 
 详细语义、安全设计与边界见 `docs/AGENT_PLATFORM.md`。

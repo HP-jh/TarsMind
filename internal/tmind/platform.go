@@ -25,6 +25,9 @@ type ModelProvider struct {
 	LastError string `json:"lastError,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	HasKey    bool   `json:"hasKey"`
+	// 可选：按百万 Token 计价的单价（美元），用于协作组织 VPTD 记分卡；不填则只统计 Token，不虚构美元成本。
+	PriceInPerM  float64 `json:"priceInPerM,omitempty"`
+	PriceOutPerM float64 `json:"priceOutPerM,omitempty"`
 }
 
 type MCPTool struct {

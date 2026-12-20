@@ -129,7 +129,7 @@ function connectSSE() {
   if (!S.pid) return;
   const es = new EventSource('/api/projects/' + encodeURIComponent(S.pid) + '/events');
   S.sse = es;
-  ['doc', 'mindmap', 'timeline', 'node', 'run', 'group', 'agent', 'connector', 'snapshot'].forEach(t => es.addEventListener(t, () => { if (!S.dirty) silentReload(); }));
+  ['doc', 'mindmap', 'timeline', 'node', 'run', 'group', 'agent', 'connector', 'snapshot', 'org'].forEach(t => es.addEventListener(t, () => { if (!S.dirty) silentReload(); }));
   es.addEventListener('message', ev => {
     try {
       const d = JSON.parse(ev.data).data;
@@ -1148,7 +1148,7 @@ function renderInspector() {
 
 /* ---------------- timeline ---------------- */
 function tlEvents() { return ((S.ws.timeline || {}).events || []).slice().sort((a, b) => a.order - b.order); }
-const TL_KIND_LABEL = { milestone: '里程碑', run: '运行', message: '消息', heartbeat: '心跳', 'agent-echo': '智能体回显', fetch: '抓取', tool: '工具', context: '上下文', optimize: '导图优化', rollback: '快照回滚' };
+const TL_KIND_LABEL = { milestone: '里程碑', run: '运行', message: '消息', heartbeat: '心跳', 'agent-echo': '智能体回显', fetch: '抓取', tool: '工具', context: '上下文', optimize: '导图优化', rollback: '快照回滚', 'org-plan': '组织规划', 'org-cycle': '协作周期', 'org-task': '协作任务', 'org-human': '人类协同', 'org-sync': '组织同步', 'org-replan': 'CEO 复盘' };
 function timelineKindLabel(k) { return TL_KIND_LABEL[k] || k; }
 function renderTimeline() {
   if (!S.ws) return;
@@ -1737,13 +1737,14 @@ async function renderSnapshotDrawer() {
     } catch (e) { toast('创建快照失败：' + e.message); createBtn.disabled = false; }
   });
   createRow.appendChild(nameInp); createRow.appendChild(createBtn); body.appendChild(createRow);
-  body.appendChild(ce('div', 'snap-note', '共 ' + snaps.length + ' 个快照（最多保留 30 个，最新在前）。回滚会恢复导图与该快照时的文档节点行；回滚前会自动生成「回滚前自动备份」。'));
+  body.appendChild(ce('div', 'snap-note', '共 ' + snaps.length + ' 个快照（最多保留 30 个，最新在前）。回滚会恢复导图与该快照时的文档节点行；带「含协作组织」标记的快照还会一并恢复部门、OKR、任务与产物登记。回滚前会自动生成「回滚前自动备份」。'));
   if (!snaps.length) { body.appendChild(ce('div', 'opt-empty', '还没有快照。可手动创建，或点击「自动优化」自动生成优化前备份。')); return; }
   snaps.forEach(s => {
     const card = ce('div', 'snap-card' + (s.auto ? ' auto' : ''));
     const top = ce('div', 'snap-top');
     top.appendChild(ce('b', 'snap-name', s.name || '快照'));
     if (s.auto) top.appendChild(ce('span', 'snap-tag', '自动'));
+    if (s.hasOrg) top.appendChild(ce('span', 'snap-tag', '含协作组织'));
     top.appendChild(ce('span', 'snap-time', fmtStamp(s.at)));
     card.appendChild(top);
     if (s.reason) card.appendChild(ce('div', 'snap-reason', s.reason));

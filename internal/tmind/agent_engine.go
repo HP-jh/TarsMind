@@ -61,6 +61,51 @@ func toolAllowed(a PlatformAgent, srv MCPServer, tool MCPTool) bool {
 	return false
 }
 
+// accumulateUsage 累加一次智能体运行中多轮模型调用的 Token 用量，
+// 避免工具循环只保留最后一轮 usage 导致成本与 VPTD 记分被低估。
+func accumulateUsage(dst *map[string]interface{}, src map[string]interface{}) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]interface{}{}
+	}
+	for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"} {
+		v, ok := src[key]
+		if !ok {
+			continue
+		}
+		num := numericUsage(v)
+		if num == 0 {
+			continue
+		}
+		prev := numericUsage((*dst)[key])
+		(*dst)[key] = prev + num
+	}
+	for k, v := range src {
+		if _, exists := (*dst)[k]; !exists {
+			(*dst)[k] = v
+		}
+	}
+}
+
+func numericUsage(v interface{}) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	}
+	return 0
+}
+
 // agentTools 构造本次对话可用的工具清单与绑定表。
 func (s *Server) agentTools(a PlatformAgent, projectID string) ([]LLMTool, map[string]toolBinding) {
 	var specs []LLMTool
@@ -202,7 +247,7 @@ func (s *Server) runAgentSpec(ctx context.Context, ident Identity, a PlatformAge
 			s.Store.Audit(ident, "agent.chat", a.ID, "model error: "+snippetText(err.Error(), 120), false)
 			return nil, err
 		}
-		result.Usage = reply.Usage
+		accumulateUsage(&result.Usage, reply.Usage)
 		if len(reply.ToolCalls) == 0 {
 			final = reply.Content
 			break
@@ -229,6 +274,7 @@ func (s *Server) runAgentSpec(ctx context.Context, ident Identity, a PlatformAge
 		if err != nil {
 			return nil, err
 		}
+		accumulateUsage(&result.Usage, reply.Usage)
 		final = reply.Content
 	}
 	if final == "" {

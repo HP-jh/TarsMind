@@ -16,7 +16,7 @@
     <button class="tab" data-tab="mcp">MCP 工具</button>
     <button class="tab" data-tab="chains">链路编排</button>
     <button class="tab" data-tab="gateway">网关密钥</button>
-    <a class="chip link" href="/">← 返回写作工作台</a>
+    <a class="chip link" href="/org.html">✦ 协作组织</a><a class="chip link" href="/">← 返回写作工作台</a>
   </div>
 </header>
 <main>
@@ -60,6 +60,8 @@
         <input id="mBase" placeholder="Base URL，如 https://api.deepseek.com/v1">
         <input id="mModel" placeholder="默认模型，如 deepseek-chat">
         <input id="mKey" type="password" placeholder="API Key（编辑时留空表示不修改）">
+        <input id="mPriceIn" type="number" min="0" step="0.01" placeholder="输入单价 $/百万 token（可选，用于 VPTD）">
+        <input id="mPriceOut" type="number" min="0" step="0.01" placeholder="输出单价 $/百万 token（可选，用于 VPTD）">
         <button class="btn btn-primary" id="btnModelSave">保存模型</button>
       </div>
       <div id="modelList" class="list"></div>

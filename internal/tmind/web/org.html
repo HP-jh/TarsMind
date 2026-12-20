@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TarsMind · 协作组织</title>
+<meta name="description" content="TarsMind 协作组织：目标驱动的多智能体人机协作运行时">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%233370ff%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-size=%2720%27 text-anchor=%27middle%27 fill=%27white%27%3ET%3C/text%3E%3C/svg%3E">
+<meta name="theme-color" content="#f5f6f7">
+<link rel="stylesheet" href="/org.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">T</span>
+    <span class="brand-name">TarsMind</span>
+    <span class="chip brand-chip">✦ 协作组织</span>
+  </div>
+  <div class="top-meta">
+    <a class="chip link-chip" href="/">▤ 写作工作台</a>
+    <a class="chip link-chip" href="/agent.html">✦ 智能体工作台</a>
+    <span class="chip" id="verBadge">v—</span>
+    <span class="chip chip-id" id="identityChip">本地管理员</span>
+  </div>
+</header>
+
+<div class="org-layout">
+  <aside class="org-side" id="orgSide">
+    <div class="side-block">
+      <div class="side-label">协作项目</div>
+      <div class="proj-picker">
+        <select id="projSelect" aria-label="选择项目"></select>
+      </div>
+      <a class="side-link" href="/" id="openMindmapLink">⌘ 在思维导图中查看组织投影</a>
+    </div>
+    <div class="side-block" id="sideNavBlock">
+      <div class="side-label">协作驾驶舱</div>
+      <nav class="side-tabs" id="sideTabs" aria-label="协作组织分区">
+        <button class="side-tab active" data-tab="overview"><span class="st-ico">◈</span><span>组织总览</span></button>
+        <button class="side-tab" data-tab="okr"><span class="st-ico">◎</span><span>Agential OKR</span><span class="st-badge" id="badgeOkr"></span></button>
+        <button class="side-tab" data-tab="tasks"><span class="st-ico">☑</span><span>任务链</span><span class="st-badge" id="badgeTasks"></span></button>
+        <button class="side-tab" data-tab="human"><span class="st-ico">✋</span><span>人类协同</span><span class="st-badge warn" id="badgeHuman"></span></button>
+        <button class="side-tab" data-tab="artifacts"><span class="st-ico">▤</span><span>共享产物</span><span class="st-badge" id="badgeArtifacts"></span></button>
+        <button class="side-tab" data-tab="score"><span class="st-ico">▥</span><span>VPTD 记分卡</span></button>
+        <button class="side-tab" data-tab="cycles"><span class="st-ico">◷</span><span>周期历史</span></button>
+      </nav>
+    </div>
+    <div class="side-block side-mini" id="sideMini">
+      <div class="side-label">当前状态</div>
+      <div id="sideMiniBody" class="side-mini-body"></div>
+    </div>
+    <div class="side-foot">
+      <a href="/" class="side-link">⌂ 返回主编辑器</a>
+      <span>协作周期、审批与证据全部落盘本机</span>
+    </div>
+  </aside>
+
+  <main class="org-main">
+    <div id="loadingState" class="center-state">
+      <div class="spinner"></div>
+      <p>正在载入协作组织…</p>
+    </div>
+
+    <!-- 空白态 / 目标向导 -->
+    <section id="wizardSection" class="wizard hidden">
+      <div class="wizard-hero">
+        <div class="hero-badge">✦ 目标驱动 · 多智能体 · 人机共治</div>
+        <h1>你只设目标，<span class="grad">组织自己长出来</span></h1>
+        <p class="hero-sub">CEO 智能体把目标拆成动态部门、Agential OKR 与可验证任务链；Worker 在隔离上下文里并行执行并提交共享产物；你只在关键里程碑看证据、拍板与下指令。</p>
+        <div class="hero-flow">
+          <div class="flow-step"><b>1</b><span>写清目标</span></div>
+          <i>→</i>
+          <div class="flow-step"><b>2</b><span>CEO 组队规划</span></div>
+          <i>→</i>
+          <div class="flow-step"><b>3</b><span>人类审批 / 关口决策</span></div>
+          <i>→</i>
+          <div class="flow-step"><b>4</b><span>并行执行 · 证据 · 复盘</span></div>
+        </div>
+      </div>
+
+      <div class="wizard-grid">
+        <div class="card wizard-card">
+          <div class="card-head">
+            <h2 id="wizardTitle">给你的目标组建一个 AI 协作组织</h2>
+            <button class="btn btn-sm hidden" id="btnWizardCancel">取消</button>
+          </div>
+          <div id="wizardNoAgents" class="notice warn hidden">
+            当前还没有配置任何智能体。请先到 <a href="/agent.html" class="inline-link">智能体工作台</a> 接入模型提供商并创建至少 1 个智能体（建议 2–3 个，分别担任 CEO、研究员、工程/审校）。
+          </div>
+          <div class="form">
+            <label class="field">
+              <span class="field-label">目标 <em>*</em></span>
+              <textarea id="wGoal" rows="4" maxlength="4000" placeholder="例如：为 TarsMind 做一次跨客户端智能体协作方案调研，产出一份可落地的技术选型报告与两周实施清单。"></textarea>
+              <span class="field-hint">越清晰的目标，越能得到可执行的部门与任务；CEO 会自动补全规划细节。</span>
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span class="field-label">CEO 智能体</span>
+                <select id="wCeo"></select>
+                <span class="field-hint">负责规划组织、周期复盘，也能担任某个部门的负责人。</span>
+              </label>
+              <label class="field">
+                <span class="field-label">补充要求（可选）</span>
+                <input id="wInstruction" placeholder="如：先做调研，两周内出结果，预算敏感">
+              </label>
+            </div>
+            <label class="field">
+              <span class="field-label">参与智能体池（可多选）</span>
+              <div id="wAgents" class="agent-picker"></div>
+              <span class="field-hint">只有被选中的智能体才会进入组织；部门负责人 / 成员 / 复核者都会从中指派。</span>
+            </label>
+            <label class="field">
+              <span class="field-label">组织章程 / 边界（可选）</span>
+              <textarea id="wCharter" rows="2" maxlength="1500" placeholder="例如：所有结论必须附来源；不虚构数据；涉及发布或预算的决策由人类拍板。"></textarea>
+            </label>
+            <div class="checks-row">
+              <label class="check"><input type="checkbox" id="wAutoApprove"> 自动批准计划（跳过人工审批，直接开工）</label>
+              <label class="check"><input type="checkbox" id="wAutoReplan"> 每轮周期后自动让 CEO 复盘并追加任务</label>
+            </div>
+            <div class="wizard-actions">
+              <button class="btn btn-primary btn-lg" id="btnWizardPlan">✦ 让 CEO 智能体组队规划</button>
+              <span class="muted small">规划完成后会先同步到思维导图；默认停在待审批，交给你确认。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="wizard-side">
+          <div class="card tip-card">
+            <h3>在 TarsMind 里，协作组织是什么？</h3>
+            <ul class="feature-list">
+              <li><b>动态部门</b><span>部门是上下文隔离边界，只共享文件系统里的交接产物。</span></li>
+              <li><b>Agential OKR</b><span>Objective / KR 进度由可验证任务推导，不是口号。</span></li>
+              <li><b>证据驱动交付</b><span>每条任务都要有输出、共享产物与独立复核 / 自动校验，才会计分。</span></li>
+              <li><b>人机共治</b><span>审批计划、在人工关口拍板、随时注入指令、改派或直接接管任务。</span></li>
+              <li><b>自动同步导图 + 快照</b><span>每轮周期前自动快照，组织与导图投影可一起回滚。</span></li>
+            </ul>
+          </div>
+          <div class="card tip-card subtle">
+            <h3>外部客户端也能调用</h3>
+            <p class="muted small">MCP 工具 <code>tarsmind_org_plan</code>、<code>tarsmind_org_cycle</code>、<code>tarsmind_org_decide</code> 与 CLI <code>tarsmind org-plan</code> / <code>tarsmind org-cycle</code> 均可直接驱动同一套组织状态。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 协作组织驾驶舱 -->
+    <div id="orgApp" class="hidden">
+      <section class="goal-hero card" id="goalHero"></section>
+      <div id="runBanner" class="run-banner hidden">
+        <span class="spinner sm"></span>
+        <span id="runBannerText">正在运行协作周期…</span>
+        <span class="run-elapsed" id="runElapsed">0s</span>
+      </div>
+      <div id="tabsBar" class="tabs-bar">
+        <button class="tab-btn active" data-tab="overview">组织总览</button>
+        <button class="tab-btn" data-tab="okr">OKR</button>
+        <button class="tab-btn" data-tab="tasks">任务链</button>
+        <button class="tab-btn" data-tab="human">人类协同 <span class="tab-dot hidden" id="tabDotHuman"></span></button>
+        <button class="tab-btn" data-tab="artifacts">共享产物</button>
+        <button class="tab-btn" data-tab="score">VPTD 记分卡</button>
+        <button class="tab-btn" data-tab="cycles">周期历史</button>
+      </div>
+      <section id="panel-overview" class="tab-panel active"></section>
+      <section id="panel-okr" class="tab-panel"></section>
+      <section id="panel-tasks" class="tab-panel"></section>
+      <section id="panel-human" class="tab-panel"></section>
+      <section id="panel-artifacts" class="tab-panel"></section>
+      <section id="panel-score" class="tab-panel"></section>
+      <section id="panel-cycles" class="tab-panel"></section>
+    </div>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-mask" id="modalMask"></div>
+  <div class="modal-card" id="modalCard">
+    <div class="modal-head">
+      <h3 id="modalTitle">编辑</h3>
+      <button class="icon-btn" id="modalClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/org.js"></script>
+</body>
+</html>

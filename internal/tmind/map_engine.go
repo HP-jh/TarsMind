@@ -59,6 +59,10 @@ func (s *Store) createMapSnapshotLocked(w *Workspace, name, reason, by string, a
 		NodeCount: len(w.Mindmap.Nodes), Rev: w.Rev, MindmapVersion: w.MindmapVersion, DocVersion: w.DocVersion,
 		Mindmap: mm, Doc: w.Doc,
 	}
+	if w.Org != nil {
+		o := cloneOrgState(*w.Org)
+		snap.Org = &o
+	}
 	w.MapSnapshots = append(w.MapSnapshots, snap)
 	if len(w.MapSnapshots) > MaxMapSnapshots {
 		w.MapSnapshots = w.MapSnapshots[len(w.MapSnapshots)-MaxMapSnapshots:]
@@ -163,6 +167,19 @@ func (s *Store) RollbackMapSnapshot(id, snapID string, ident Identity, restoreDo
 			tl.Events[i].NodeID = ""
 		}
 	}
+	restoredOrg := false
+	if target.Org != nil {
+		o := cloneOrgState(*target.Org)
+		// 目标快照里的组织状态与这张导图一一对应。
+		w.Org = &o
+		restoredOrg = true
+	} else if w.Org != nil {
+		// 旧版快照不含协作组织：保留当前组织，但清空导图映射，下一次同步会重新投影。
+		o := cloneOrgState(*w.Org)
+		o.MapNodes = map[string]string{}
+		o.MapBranchID = ""
+		w.Org = &o
+	}
 	if err := Validate(&Container{Mindmap: mm, Doc: newDoc, Timeline: tl}); err != nil {
 		return MapSnapshot{}, MapSnapshot{}, nil, errors.New("快照校验失败，未回滚：" + err.Error())
 	}
@@ -201,6 +218,9 @@ func (s *Store) RollbackMapSnapshot(id, snapID string, ident Identity, restoreDo
 	}
 	s.emit(w, "timeline", w.Timeline)
 	s.emit(w, "snapshot", backup.Meta())
+	if restoredOrg || w.Org != nil {
+		s.emit(w, "org", w.Org)
+	}
 	wsSnap := w.Snapshot()
 	return backup, target, wsSnap, nil
 }

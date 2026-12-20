@@ -39,6 +39,15 @@ func usage() {
   tarsmind snapshots --project ID
   tarsmind rollback  --project ID --snapshot ID [--no-doc]
   tarsmind optimize  --project ID [--agent ID] [--instruction TEXT] [--no-auto-rollback]
+  tarsmind org       --project ID
+  tarsmind org-plan  --project ID --goal TEXT [--ceo ID] [--agents a,b] [--charter TEXT] [--instruction TEXT] [--auto-approve] [--auto-replan]
+  tarsmind org-approve --project ID
+  tarsmind org-cycle --project ID [--parallel N] [--instruction TEXT]
+  tarsmind org-replan --project ID [--instruction TEXT]
+  tarsmind org-directive --project ID --text TEXT
+  tarsmind org-decide --project ID (--decision ID | --task ID) --choice TEXT [--note TEXT]
+  tarsmind org-task-update --project ID --task ID --json '{"priority":1,"assigneeAgentId":"agt-..."}'
+  tarsmind org-pause / org-resume --project ID
   tarsmind version
 `)
 }
@@ -81,6 +90,26 @@ func main() {
 		os.Exit(cmdRollback(args))
 	case "optimize":
 		os.Exit(cmdOptimize(args))
+	case "org":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_get", "org"))
+	case "org-approve":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_approve", "org-approve"))
+	case "org-cycle":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_cycle", "org-cycle"))
+	case "org-replan":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_replan", "org-replan"))
+	case "org-pause":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_pause", "org-pause"))
+	case "org-resume":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_resume", "org-resume"))
+	case "org-plan":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_plan", "org-plan"))
+	case "org-directive":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_directive", "org-directive"))
+	case "org-decide":
+		os.Exit(cmdOrgSimple(args, "tarsmind_org_decide", "org-decide"))
+	case "org-task-update":
+		os.Exit(cmdOrgTaskUpdate(args))
 	case "help", "--help", "-h":
 		usage()
 	default:
@@ -333,6 +362,40 @@ func parseToolCLI(args []string) (*toolCLI, error) {
 			o.kv["autoRollback"] = "false"
 		case "--no-doc":
 			o.kv["restoreDoc"] = "false"
+		case "--goal":
+			o.kv["goal"], err = next()
+		case "--charter":
+			o.kv["charter"], err = next()
+		case "--ceo":
+			o.kv["ceoAgentId"], err = next()
+		case "--agents":
+			var v string
+			v, err = next()
+			if err == nil {
+				var list []string
+				for _, x := range strings.Split(v, ",") {
+					if x = strings.TrimSpace(x); x != "" {
+						list = append(list, x)
+					}
+				}
+				o.kv["agentIds"] = strings.Join(list, "\u0001")
+			}
+		case "--auto-approve":
+			o.kv["autoApprove"] = "true"
+		case "--auto-replan":
+			o.kv["autoReplan"] = "true"
+		case "--parallel":
+			o.kv["parallel"], err = next()
+		case "--text":
+			o.kv["text"], err = next()
+		case "--decision":
+			o.kv["decisionId"], err = next()
+		case "--task":
+			o.kv["taskId"], err = next()
+		case "--choice":
+			o.kv["choice"], err = next()
+		case "--note":
+			o.kv["note"], err = next()
 		case "--json":
 			o.jsonStr, err = next()
 		case "--project":
@@ -376,6 +439,10 @@ func parseToolCLI(args []string) (*toolCLI, error) {
 }
 
 func cliRPC(o *toolCLI, method string, params interface{}) (string, bool, error) {
+	return cliRPCTimeout(o, method, params, 255*time.Second)
+}
+
+func cliRPCTimeout(o *toolCLI, method string, params interface{}, timeout time.Duration) (string, bool, error) {
 	payload, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	req, err := http.NewRequest(http.MethodPost, o.server+"/mcp", bytes.NewReader(payload))
 	if err != nil {
@@ -383,7 +450,7 @@ func cliRPC(o *toolCLI, method string, params interface{}) (string, bool, error)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+o.token)
-	resp, err := (&http.Client{Timeout: 255 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return "", false, fmt.Errorf("连接 TarsMind 失败（%s）: %w", o.server, err)
 	}
@@ -424,6 +491,17 @@ func toolArgsFromCLI(o *toolCLI) map[string]interface{} {
 		_ = json.Unmarshal([]byte(o.jsonStr), &args)
 	}
 	for k, v := range o.kv {
+		if k == "agentIds" {
+			parts := strings.Split(v, "\u0001")
+			list := make([]interface{}, 0, len(parts))
+			for _, p := range parts {
+				if p != "" {
+					list = append(list, p)
+				}
+			}
+			args[k] = list
+			continue
+		}
 		var parsed interface{}
 		if json.Unmarshal([]byte(v), &parsed) == nil {
 			args[k] = parsed
@@ -646,6 +724,83 @@ func cmdOptimize(args []string) int {
 		argsMap["instruction"] = strings.Join(o.pos, " ")
 	}
 	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_map_optimize", "arguments": argsMap})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+// cmdOrgSimple 统一处理 org 系列 MCP 工具调用（参数放子命令后，与其它 CLI 一致）。
+func cmdOrgSimple(args []string, tool, label string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" {
+		fmt.Fprintln(os.Stderr, "用法: tarsmind "+label+" --project ID [其它选项]")
+		return 2
+	}
+	argsMap := toolArgsFromCLI(o)
+	if o.instruction != "" {
+		argsMap["instruction"] = o.instruction
+	}
+	for _, k := range []string{"goal", "text", "choice", "decisionId", "taskId", "note", "charter", "ceoAgentId", "autoApprove", "autoReplan", "parallel"} {
+		if v, ok := o.kv[k]; ok {
+			switch k {
+			case "autoApprove", "autoReplan":
+				argsMap[k] = strings.EqualFold(v, "true")
+			case "parallel":
+				var n int
+				if json.Unmarshal([]byte(v), &n) == nil {
+					argsMap["parallel"] = n
+				}
+			default:
+				argsMap[k] = v
+			}
+		}
+	}
+	timeout := 255 * time.Second
+	switch tool {
+	case "tarsmind_org_cycle":
+		timeout = 21 * time.Minute
+	case "tarsmind_org_plan", "tarsmind_org_replan":
+		timeout = 6 * time.Minute
+	}
+	text, isErr, err := cliRPCTimeout(o, "tools/call", map[string]interface{}{"name": tool, "arguments": argsMap}, timeout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(text)
+	if isErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdOrgTaskUpdate(args []string) int {
+	o, err := parseToolCLI(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if o.kv["projectId"] == "" || o.kv["taskId"] == "" || o.jsonStr == "" {
+		fmt.Fprintln(os.Stderr, `用法: tarsmind org-task-update --project ID --task ID --json '{"priority":1,"assigneeAgentId":"agt-..."}'`)
+		return 2
+	}
+	var patch map[string]interface{}
+	if err := json.Unmarshal([]byte(o.jsonStr), &patch); err != nil {
+		fmt.Fprintln(os.Stderr, "--json 不是合法 JSON 对象:", err)
+		return 2
+	}
+	argsMap := map[string]interface{}{"projectId": o.kv["projectId"], "taskId": o.kv["taskId"], "patch": patch}
+	text, isErr, err := cliRPC(o, "tools/call", map[string]interface{}{"name": "tarsmind_org_task_update", "arguments": argsMap})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
