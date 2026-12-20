@@ -1,7 +1,7 @@
 'use strict';
 /* TarsMind 0.1.0 前端：无第三方依赖，DOM API 构建动态区域。 */
 const S = { token: '', mode: 'standalone', identity: null, projects: [], ws: null, pid: '', view: 'doc', editorMode: 'preview',
-  selectedNode: '', selectedGroup: '', zoom: 1, rotX: -18, rotY: 20, catalog: [], personas: [], templates: [], dirty: false, saveTimer: null, sse: null };
+  selectedNode: '', selectedGroup: '', zoom: 0.85, panX: 0, panY: 0, mapFitted: false, rotX: 0, rotY: 0, catalog: [], personas: [], templates: [], dirty: false, saveTimer: null, sse: null };
 
 const $ = id => document.getElementById(id);
 function ce(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; }
@@ -74,7 +74,7 @@ async function refreshProjects() {
   S.projects.forEach(pr => { const o = ce('option', '', pr.name + ' (' + pr.nodes + ' 节点)'); o.value = pr.id; if (pr.id === S.pid) o.selected = true; sel.appendChild(o); });
 }
 async function selectProject(id) {
-  S.pid = id; S.selectedNode = ''; S.selectedGroup = '';
+  S.pid = id; S.selectedNode = ''; S.selectedGroup = ''; S.mapFitted = false;
   const d = await api('/api/projects/' + id);
   S.ws = d.snapshot;
   await refreshProjects();
@@ -102,12 +102,28 @@ function silentReload() {
 }
 
 /* ---------------- nav ---------------- */
+const VIEW_META = {
+  timeline: ['◷', '项目时间轴', '拖动排序、里程碑与心跳事件，改动实时同步'],
+  chat: ['◌', '群聊与协作', '项目群 / 朋友小群 / 智能体协作群，命令直接操作画布'],
+  system: ['▦', '系统目录', '系统 → 功能 → 端点，可添加为画布 system 节点并调用'],
+  people: ['◎', '智能体与连接器', '职业模板、智能体一键部署与连接器探活']
+};
 function setView(v) {
   S.view = v;
+  const editMode = (v === 'doc' || v === 'map');
+  document.body.dataset.mode = editMode ? 'obsidian' : 'feishu';
+  const sl = $('shellModeLabel'); if (sl) sl.textContent = editMode ? 'Vault' : '工作台';
   document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + v));
-  document.querySelectorAll('.nav-item,.bottom-nav button').forEach(el => el.classList.toggle('active', el.dataset.view === v));
+  document.querySelectorAll('.nav-item,.bottom-nav button,.obs-tab').forEach(el => el.classList.toggle('active', el.dataset.view === v));
   document.body.classList.remove('drawer-open');
-  if (v === 'map') renderMap();
+  const meta = VIEW_META[v];
+  if (meta) {
+    if ($('fsHeadIco')) $('fsHeadIco').textContent = meta[0];
+    if ($('feishuTitle')) $('feishuTitle').textContent = meta[1];
+    if ($('feishuSub')) $('feishuSub').textContent = meta[2];
+  }
+  if (v === 'doc') renderDoc();
+  if (v === 'map') { renderMap(); if (!S.mapFitted) { fitMapView(); S.mapFitted = true; applyMapTransform(); } }
   if (v === 'timeline') renderTimeline();
   if (v === 'chat') renderChat();
   if (v === 'system') renderSystem();
@@ -215,6 +231,10 @@ function domToMarkdown(root) {
 /* ---------------- doc ---------------- */
 function renderDoc() {
   if (!S.ws) return;
+  const pn = S.ws.name || '未命名项目';
+  if ($('docProjectName')) $('docProjectName').textContent = pn;
+  if ($('mapProjectName')) $('mapProjectName').textContent = pn;
+  if ($('fsProjectName')) $('fsProjectName').textContent = pn + ' · 修订 r' + S.ws.rev;
   const src = $('docSource'), prev = $('docPreview');
   src.value = S.ws.doc || '';
   prev.innerHTML = markdownToHtml(S.ws.doc || '');
@@ -297,13 +317,25 @@ function renderMap() {
     world.appendChild(ring);
   }
   const nodes = S.ws.mindmap.nodes || [];
+  const byId = {}; nodes.forEach(n => { byId[n.id] = n; });
+  // 图谱连线：父节点 → 子节点（回正时是 2D 图谱视图；旋转进入 3D 时自动隐藏连线）
   nodes.forEach(n => {
-    const el = ce('div', 'map-node status-' + (n.status || 'pending') + (S.selectedNode === n.id ? ' selected' : ''));
+    const p = byId[n.parentId]; if (!p) return;
+    const px = Number(p.x) || 0, py = Number(p.y) || 0, pz = (Number(p.layer) || 0) * 60 + (Number(p.z) || 0);
+    const dx = (Number(n.x) || 0) - px, dy = (Number(n.y) || 0) - py;
+    const len = Math.max(14, Math.hypot(dx, dy));
+    const edge = ce('div', 'map-edge');
+    edge.style.width = len.toFixed(1) + 'px';
+    edge.style.transform = 'translate3d(' + px + 'px,' + py + 'px,' + pz + 'px) rotateZ(' + (Math.atan2(dy, dx) * 180 / Math.PI).toFixed(2) + 'deg)';
+    world.appendChild(edge);
+  });
+  nodes.forEach(n => {
+    const lv = Number(n.layer) || 0;
+    const el = ce('div', 'map-node layer-' + lv + ' status-' + (n.status || 'pending') + (S.selectedNode === n.id ? ' selected' : ''));
     el.dataset.node = n.id;
-    el.style.transform = 'translate3d(' + (Number(n.x) || 0) + 'px,' + (Number(n.y) || 0) + 'px,' + ((Number(n.layer) || 0) * 60 + (Number(n.z) || 0)) + 'px)';
-    el.style.left = '-46px'; el.style.top = '-18px';
+    el.style.transform = 'translate3d(' + (Number(n.x) || 0) + 'px,' + (Number(n.y) || 0) + 'px,' + (lv * 60 + (Number(n.z) || 0)) + 'px)';
     el.appendChild(ce('div', 'nd-title', (n.type === 'system' ? '⚙ ' : '') + n.title));
-    el.appendChild(ce('div', 'nd-sub', n.id + ' · L' + (n.layer || 0) + ' · ' + (n.status || 'pending') + (n.groupId ? ' · 群' + n.groupId : '')));
+    el.appendChild(ce('div', 'nd-sub', n.id + ' · L' + lv + ' · ' + (n.status || 'pending') + (n.groupId ? ' · 群' + n.groupId : '')));
     bindNodeDrag(el, n);
     world.appendChild(el);
   });
@@ -312,7 +344,33 @@ function renderMap() {
   (S.ws.mindmap.layers || []).forEach(l => { const t = ce('span', 'tag', l.index + ' ' + l.name); t.title = l.hint || ''; leg.appendChild(t); });
   renderInspector();
 }
-function applyMapTransform() { $('mapWorld').style.transform = 'rotateX(' + S.rotX + 'deg) rotateY(' + S.rotY + 'deg) scale(' + S.zoom + ')'; }
+function fitMapView() {
+  if (!S.ws) return;
+  const stage = $('mapStage'); const sw = stage.clientWidth, sh = stage.clientHeight;
+  if (sw < 80 || sh < 80) return;
+  const nodes = S.ws.mindmap.nodes || [];
+  if (!nodes.length) { S.zoom = 1; S.panX = 0; S.panY = 0; return; }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  nodes.forEach(n => {
+    const x = Number(n.x) || 0, y = Number(n.y) || 0;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  });
+  // 节点卡片约 160×48，四周留出空间，并给画布底部提示条留出余量
+  const boxW = (maxX - minX) + 190, boxH = (maxY - minY) + 66;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const z = Math.max(0.45, Math.min(0.95, Math.min((sw * 0.88) / boxW, (sh * 0.78) / boxH)));
+  S.zoom = Math.round(z * 100) / 100;
+  S.panX = Math.round(-cx * S.zoom);
+  S.panY = Math.round(-cy * S.zoom - sh * 0.02);
+}
+function applyMapTransform() {
+  const w = $('mapWorld');
+  w.style.transform = 'translate(' + S.panX + 'px,' + S.panY + 'px) rotateX(' + S.rotX + 'deg) rotateY(' + S.rotY + 'deg) scale(' + S.zoom + ')';
+  const is3d = Math.abs(S.rotX) > 1 || Math.abs(S.rotY) > 1;
+  w.classList.toggle('is-3d', is3d);
+  $('mapStage').classList.toggle('is-3d', is3d);
+}
 function bindNodeDrag(el, n) {
   let start = null;
   el.addEventListener('pointerdown', ev => {
@@ -338,11 +396,21 @@ function bindNodeDrag(el, n) {
   });
   el.addEventListener('dblclick', ev => { ev.stopPropagation(); resetMapView(); });
 }
-function resetMapView() { S.rotX = -18; S.rotY = 20; S.zoom = 1; $('mapRotate').value = -18; $('mapRotY').value = 20; applyMapTransform(); }
+function resetMapView() { S.rotX = 0; S.rotY = 0; fitMapView(); $('mapRotate').value = 0; $('mapRotY').value = 0; applyMapTransform(); }
 function renderInspector() {
   const box = $('nodeInspector'); clear(box);
   const n = (S.ws.mindmap.nodes || []).find(x => x.id === S.selectedNode);
-  if (!n) { box.appendChild(ce('div', 'muted', '点击节点查看检查器')); return; }
+  if (!n) {
+    const d = ce('div', 'inspector-empty');
+    d.appendChild(document.createTextNode('点击画布中的节点'));
+    d.appendChild(ce('br'));
+    d.appendChild(ce('span', '', '查看与编辑节点属性'));
+    box.appendChild(d); return;
+  }
+  const ih = ce('div', 'obs-side-title');
+  ih.appendChild(ce('span', '节点检查器 · ' + n.id));
+  ih.appendChild(ce('small', '', 'NODE'));
+  box.appendChild(ih);
   const groups = S.ws.groups || [];
   const addField = (label, input) => { const l = ce('label', '', label); l.appendChild(input); box.appendChild(l); };
   const title = ce('input', 'inp'); title.value = n.title || ''; addField('标题', title);
@@ -528,7 +596,7 @@ function renderPeople() {
 
 /* ---------------- wire events ---------------- */
 function wire() {
-  document.querySelectorAll('.nav-item,.bottom-nav button').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelectorAll('.nav-item,.bottom-nav button,.obs-tab').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('roleSelect').addEventListener('change', async () => { renderIdentity(); try { const me = await api('/api/identity/me'); S.identity = me.identity; } catch (_) {} renderIdentity(); silentReload(); });
   $('projSelect').addEventListener('change', e => selectProject(e.target.value));
   $('btnNewProj').addEventListener('click', async () => { const c = await api('/api/projects', 'POST', { name: '故事导图 ' + new Date().toLocaleTimeString(), template: 'story', positioning: '9 层协作与人工选择' }); await refreshProjects(); await selectProject(c.id); });
